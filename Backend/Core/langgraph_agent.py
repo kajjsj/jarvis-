@@ -115,6 +115,13 @@ class LangGraphReActRunner:
         os.makedirs(os.path.dirname(self.checkpoint_db_path) or ".", exist_ok=True)
         self._saver_cm = SqliteSaver.from_conn_string(self.checkpoint_db_path)
         checkpointer = self._saver_cm.__enter__()
+        try:
+            conn = getattr(checkpointer, "conn", None) or getattr(checkpointer, "_conn", None)
+            if conn is not None:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA busy_timeout=30000")
+        except Exception:
+            pass
 
         def reason_node(state: ReActGraphState) -> Dict[str, Any]:
             sys_p, usr_p = self._build_prompts(
