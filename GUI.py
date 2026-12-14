@@ -1440,6 +1440,21 @@ class Models3DScreen(QWidget):
         self.pause_btn.setProperty("class", "mode-btn")
         self.pause_btn.clicked.connect(self._on_pause_toggled)
         
+        self.edges_btn = QPushButton("Edges")
+        self.edges_btn.setCheckable(True)
+        self.edges_btn.setProperty("class", "mode-btn")
+        self.edges_btn.clicked.connect(self._on_edges_toggled)
+        
+        self.ortho_btn = QPushButton("Ortho")
+        self.ortho_btn.setCheckable(True)
+        self.ortho_btn.setProperty("class", "mode-btn")
+        self.ortho_btn.clicked.connect(self._on_ortho_toggled)
+        
+        self.blueprint_btn = QPushButton("Blueprint")
+        self.blueprint_btn.setCheckable(True)
+        self.blueprint_btn.setProperty("class", "mode-btn")
+        self.blueprint_btn.clicked.connect(self._on_blueprint_toggled)
+        
         explode_lbl = QLabel("Explode:")
         explode_lbl.setStyleSheet("color: #b8d8eb; font-size: 12px;")
         self.explode_slider = QSlider(Qt.Orientation.Horizontal)
@@ -1453,6 +1468,9 @@ class Models3DScreen(QWidget):
         snap_btn.clicked.connect(self._on_snapshot_clicked)
         
         controls_row.addWidget(self.wireframe_btn)
+        controls_row.addWidget(self.edges_btn)
+        controls_row.addWidget(self.ortho_btn)
+        controls_row.addWidget(self.blueprint_btn)
         controls_row.addWidget(self.labels_btn)
         controls_row.addWidget(self.pause_btn)
         controls_row.addWidget(explode_lbl)
@@ -1602,6 +1620,9 @@ class Models3DScreen(QWidget):
             "explode_slider",
             "wireframe_checkbox",
             "wireframe_btn",
+            "edges_btn",
+            "ortho_btn",
+            "blueprint_btn",
             "labels_checkbox",
             "labels_btn",
             "pause_btn",
@@ -1633,6 +1654,12 @@ class Models3DScreen(QWidget):
                     ctrl = getattr(self, name, None)
                     if ctrl is not None and hasattr(ctrl, "setChecked"):
                         ctrl.setChecked(lbl)
+
+            for key, btn_name in (("edges", "edges_btn"), ("ortho", "ortho_btn"), ("blueprint", "blueprint_btn")):
+                if key in state:
+                    ctrl = getattr(self, btn_name, None)
+                    if ctrl is not None and hasattr(ctrl, "setChecked"):
+                        ctrl.setChecked(bool(state[key]))
 
             if "paused" in state:
                 paused = bool(state["paused"])
@@ -1693,6 +1720,24 @@ class Models3DScreen(QWidget):
         self.wireframe_btn.style().unpolish(self.wireframe_btn)
         self.wireframe_btn.style().polish(self.wireframe_btn)
         self._send_delta({"wireframe": bool(checked)})
+
+    def _on_edges_toggled(self, checked: bool) -> None:
+        self.edges_btn.setProperty("active", "true" if checked else "false")
+        self.edges_btn.style().unpolish(self.edges_btn)
+        self.edges_btn.style().polish(self.edges_btn)
+        self._send_delta({"edges": bool(checked)})
+
+    def _on_ortho_toggled(self, checked: bool) -> None:
+        self.ortho_btn.setProperty("active", "true" if checked else "false")
+        self.ortho_btn.style().unpolish(self.ortho_btn)
+        self.ortho_btn.style().polish(self.ortho_btn)
+        self._send_delta({"ortho": bool(checked)})
+
+    def _on_blueprint_toggled(self, checked: bool) -> None:
+        self.blueprint_btn.setProperty("active", "true" if checked else "false")
+        self.blueprint_btn.style().unpolish(self.blueprint_btn)
+        self.blueprint_btn.style().polish(self.blueprint_btn)
+        self._send_delta({"blueprint": bool(checked)})
 
     def _on_labels_toggled(self, checked: bool) -> None:
         self.labels_btn.setProperty("active", "true" if checked else "false")

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./three.min.js",
+      "three/addons/": "./addons/"
+    }
+  }
+  </script>
+  <title>Jarvis 3D Viewport</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #050a14;
+      font-family: "Segoe UI", sans-serif;
+    }
+    #viewport-root {
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+    #labels-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+    #error-overlay {
+      display: none;
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      z-index: 20;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      color: #fecaca;
+      background: rgba(45, 10, 18, 0.92);
+      border: 1px solid rgba(248, 113, 113, 0.65);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    #error-overlay.visible {
+      display: flex;
+    }
+    #error-overlay-text {
+      flex: 1;
+      word-break: break-word;
+    }
+    #error-overlay-stage {
+      font-weight: 600;
+      color: #fca5a5;
+      margin-right: 6px;
+    }
+    #error-overlay-dismiss {
+      flex-shrink: 0;
+      padding: 3px 9px;
+      border-radius: 5px;
+      border: 1px solid rgba(254, 202, 202, 0.45);
+      background: rgba(127, 29, 29, 0.65);
+      color: #fef2f2;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    #error-overlay-dismiss:hover {
+      background: rgba(153, 27, 27, 0.9);
+    }
+    .part-label {
+      position: absolute;
+      transform: translate(-50%, -100%);
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 11px;
+      white-space: nowrap;
+      color: #7df9ff;
+      background: rgba(8, 16, 30, 0.86);
+      border: 1px solid rgba(125, 249, 255, 0.42);
+    }
+  </style>
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+</head>
+<body>
+  <div id="viewport-root">
+    <div id="labels-layer"></div>
+    <div id="error-overlay" role="alert" aria-live="assertive">
+      <div id="error-overlay-text">
+        <span id="error-overlay-stage"></span>
+        <span id="error-overlay-detail"></span>
+      </div>
+      <button id="error-overlay-dismiss" type="button" title="Dismiss">Dismiss</button>
+    </div>
+  </div>
+  <script type="module" src="./viewer.js"></script>
+</body>
+</html>
