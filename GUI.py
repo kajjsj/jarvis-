@@ -2182,6 +2182,7 @@ class MainWindow(QMainWindow):
                     on_runtime_result=lambda transcript, runtime_res: dispatch_3d_turn_to_window(
                         self, text=transcript, runtime_result=runtime_res
                     ),
+                    session_provider=lambda: getattr(self, "active_session_id", "default"),
                 )
                 self.runtime.voice_bridge = self.voice_bridge
                 self.voice_bridge.start()
@@ -2202,6 +2203,8 @@ class MainWindow(QMainWindow):
             self.left_sidebar.set_expanded(expanded)
 
     def open_history_chat(self, session_id: str = "", transcript: str = "") -> None:
+        if session_id:
+            self.active_session_id = session_id
         if hasattr(self, "message_screen") and self.message_screen is not None:
             self.message_screen.clear_chat()
             if transcript:

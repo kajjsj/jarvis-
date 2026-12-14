@@ -19,6 +19,7 @@ class MicVoiceBridge:
         poll_interval: float = 0.25,
         on_transcript: Optional[Callable[[str], None]] = None,
         on_runtime_result: Optional[Callable[[str, Any], None]] = None,
+        session_provider: Optional[Callable[[], str]] = None,
     ):
         base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
         files_dir = os.path.join(base_dir, "Frontend", "Files")
@@ -30,6 +31,7 @@ class MicVoiceBridge:
         self.poll_interval = poll_interval
         self.on_transcript = on_transcript
         self.on_runtime_result = on_runtime_result
+        self.session_provider = session_provider
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_status: Optional[str] = None
@@ -90,10 +92,17 @@ class MicVoiceBridge:
                         flush=True,
                     )
                 submit_started = time.perf_counter()
+                session_id = "default"
+                if callable(self.session_provider):
+                    try:
+                        session_id = str(self.session_provider() or "default")
+                    except Exception:
+                        session_id = "default"
                 runtime_res = self.runtime.submit_input(
                     transcript,
                     channel="voice",
                     modality="voice",
+                    session_id=session_id,
                     sync_gui_files=True,
                 )
                 print(
