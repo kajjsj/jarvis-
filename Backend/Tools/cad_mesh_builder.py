@@ -52,6 +52,52 @@ def _rotation_matrix_z(angle_rad: float) -> np.ndarray:
     )
 
 
+def _rotation_matrix_y(angle_rad: float) -> np.ndarray:
+    """Return a 4x4 homogeneous rotation matrix around the Y axis."""
+    c = math.cos(angle_rad)
+    s = math.sin(angle_rad)
+    return np.array(
+        [
+            [c, 0.0, s, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [-s, 0.0, c, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+
+
+def _axis_rotation(axis: str) -> Tuple[Optional[np.ndarray], Tuple[int, int, int]]:
+    """
+    Map a part axis (x/y/z, default z) to a rotation matrix that moves the build
+    Z axis onto it, plus the build-frame size permutation (bx, by, bz) from real size.
+    """
+    axis_key = (axis or "z").strip().lower()
+    if axis_key == "x":
+        rot = np.array(
+            [
+                [0.0, 0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            dtype=np.float64,
+        )
+        return rot, (1, 2, 0)
+    if axis_key == "y":
+        rot = np.array(
+            [
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            dtype=np.float64,
+        )
+        return rot, (2, 0, 1)
+    return None, (0, 1, 2)
+
+
 def _translation_matrix(vec: Vec3) -> np.ndarray:
     """Return a 4x4 homogeneous translation matrix."""
     mat = np.eye(4, dtype=np.float64)
@@ -65,15 +111,6 @@ def _build_box_mesh(size: Vec3, position: Vec3) -> trimesh.Trimesh:
     """Create a box mesh centered at position with extents size."""
     mesh = trimesh.creation.box(extents=size)
     mesh.apply_translation(position)
-    return mesh
-
-
-def _build_cylinder_mesh(part: PartSpec) -> trimesh.Trimesh:
-    """Create a vertical (Z-axis) cylinder mesh; footprint from X/Y extents, height from Z."""
-    sx, sy, sz = part.size
-    radius = max(0.025, min(sx, sy) * 0.5)
-    mesh = trimesh.creation.cylinder(radius=radius, height=max(0.05, sz), sections=24)
-    mesh.apply_translation(part.position)
     return mesh
 
 
@@ -115,13 +152,17 @@ def _build_rotor_assembly_mesh(part: PartSpec) -> trimesh.Trimesh:
     Compound rotor mast + hub + blades builder in Z-Up space (horizontal rotor plane X-Y, mast along Z).
     """
     sx, sy, sz = part.size
+    axis = str(part.params.get("axis", "z")).strip().lower()
+    rot, perm = _axis_rotation(axis)
+    real_size = (sx, sy, sz)
+    bx, by, bz = (real_size[perm[0]], real_size[perm[1]], real_size[perm[2]])
     blade_count = int(part.params.get("blade_count", part.params.get("blades", 2)))
     blade_count = max(1, min(8, blade_count))
-    rotor_span = max(0.20, float(part.params.get("length", max(sx, sy))))
+    rotor_span = max(0.20, float(part.params.get("length", max(bx, by))))
     blade_len = max(0.08, rotor_span * 0.5)
-    blade_chord = max(0.05, min(sx, sy) * 0.12)
-    blade_thick = max(0.05, sz * 0.25)
-    mast_h = max(0.05, sz)
+    blade_chord = max(0.05, min(bx, by) * 0.12)
+    blade_thick = max(0.05, bz * 0.25)
+    mast_h = max(0.05, bz)
 
     meshes: List[trimesh.Trimesh] = []
 
@@ -141,6 +182,8 @@ def _build_rotor_assembly_mesh(part: PartSpec) -> trimesh.Trimesh:
         meshes.append(blade)
 
     combined = trimesh.util.concatenate(meshes)
+    if rot is not None:
+        combined.apply_transform(rot)
     combined.apply_translation(part.position)
     return combined
 
@@ -192,6 +235,162 @@ def _build_flanged_bracket_mesh(part: PartSpec) -> trimesh.Trimesh:
     return combined
 
 
+def _build_cylinder_mesh(part: PartSpec) -> trimesh.Trimesh:
+    """Create a cylinder mesh along params.axis (x/y/z, default z); footprint and height from extents."""
+    sx, sy, sz = part.size
+    rot, _perm = _axis_rotation(str(part.params.get("axis", "z")))
+    if rot is not None and str(part.params.get("axis", "z")).strip().lower() == "x":
+        radius = max(0.025, min(sy, sz) * 0.5)
+        height = max(0.05, sx)
+    elif rot is not None:
+        radius = max(0.025, min(sx, sz) * 0.5)
+        height = max(0.05, sy)
+    else:
+        radius = max(0.025, min(sx, sy) * 0.5)
+        height = max(0.05, sz)
+    mesh = trimesh.creation.cylinder(radius=radius, height=height, sections=24)
+    if rot is not None:
+        mesh.apply_transform(rot)
+    mesh.apply_translation(part.position)
+    return mesh
+
+
+def _build_cone_mesh(part: PartSpec) -> trimesh.Trimesh:
+    """Create a cone mesh along params.axis (x/y/z, default z); base radius from planar extents."""
+    sx, sy, sz = part.size
+    axis = str(part.params.get("axis", "z")).strip().lower()
+    rot, _perm = _axis_rotation(axis)
+    if axis == "x":
+        radius = max(0.025, min(sy, sz) * 0.5)
+        height = max(0.05, sx)
+    elif axis == "y":
+        radius = max(0.025, min(sx, sz) * 0.5)
+        height = max(0.05, sy)
+    else:
+        radius = max(0.025, min(sx, sy) * 0.5)
+        height = max(0.05, sz)
+    mesh = trimesh.creation.cone(radius=radius, height=height, sections=24)
+    mesh.apply_translation((0.0, 0.0, -height * 0.5))
+    if rot is not None:
+        mesh.apply_transform(rot)
+    mesh.apply_translation(part.position)
+    return mesh
+
+
+def _build_revolve_mesh(part: PartSpec) -> trimesh.Trimesh:
+    """
+    Lathe a 2D profile into a smooth body of revolution (Z-Up).
+    params.profile: [[radius_frac, length_frac], ...] fractions in [0, 1] (default teardrop).
+    params.axis: 'x' (fuselage-style), 'y', or 'z' (default).
+    """
+    sx, sy, sz = part.size
+    axis = str(part.params.get("axis", "z")).strip().lower()
+    rot, _perm = _axis_rotation(axis)
+    if axis == "x":
+        length, r_max = max(0.05, sx), min(sy, sz) * 0.5
+    elif axis == "y":
+        length, r_max = max(0.05, sy), min(sx, sz) * 0.5
+    else:
+        length, r_max = max(0.05, sz), min(sx, sy) * 0.5
+    default_profile = [(0.0, 0.0), (0.35, 0.08), (0.8, 0.3), (1.0, 0.5), (0.9, 0.75), (0.55, 0.92), (0.0, 1.0)]
+    raw_profile = part.params.get("profile")
+    pts: List[Tuple[float, float]] = []
+    if isinstance(raw_profile, (list, tuple)) and len(raw_profile) >= 2:
+        for entry in raw_profile[:32]:
+            if isinstance(entry, (list, tuple)) and len(entry) == 2:
+                r_frac = max(0.0, min(1.0, float(entry[0])))
+                t_frac = max(0.0, min(1.0, float(entry[1])))
+                pts.append((r_frac * r_max, t_frac * length))
+        pts.sort(key=lambda p: p[1])
+    else:
+        pts = [(r * r_max, t * length) for r, t in default_profile]
+    if pts[0][0] > 1e-6:
+        pts.insert(0, (0.0, pts[0][1]))
+    if pts[-1][0] > 1e-6:
+        pts.append((0.0, pts[-1][1]))
+    mesh = trimesh.creation.revolve(pts, sections=32)
+    mesh.apply_translation((0.0, 0.0, -length * 0.5))
+    if rot is not None:
+        mesh.apply_transform(rot)
+    mesh.apply_translation(part.position)
+    return mesh
+
+
+def _build_wing_mesh(part: PartSpec) -> trimesh.Trimesh:
+    """
+    Tapered, swept, dihedral wing built as an 8-vertex prism in Z-Up space.
+    Horizontal: chord along X, span along Y, thickness along Z.
+    params.orientation='vertical': span along Z (tail fin), thickness along Y.
+    params: tip ('left'/'right'), tip_chord_frac, sweep_frac (rearward), dihedral_frac, tip_thick_frac.
+    """
+    sx, sy, sz = part.size
+    orientation = str(part.params.get("orientation", "horizontal")).strip().lower()
+    tip_chord_frac = max(0.1, min(1.0, float(part.params.get("tip_chord_frac", part.params.get("taper", 0.4)))))
+    sweep_frac = max(0.0, min(0.9, float(part.params.get("sweep_frac", part.params.get("sweep", 0.3)))))
+    dihedral_frac = max(0.0, min(0.45, float(part.params.get("dihedral_frac", part.params.get("dihedral", 0.0)))))
+    tip_thick_frac = max(0.3, min(1.0, float(part.params.get("tip_thick_frac", 0.6))))
+    tip_direction = str(part.params.get("tip", "right")).strip().lower()
+
+    tip_chord = sx * tip_chord_frac
+    sweep = sx * min(sweep_frac, 1.0 - tip_chord_frac)
+    tip_center_x = sx * 0.5 - sweep - tip_chord * 0.5
+    root_center_x = 0.0
+
+    if orientation == "vertical":
+        span, thick = sz, sy
+        dihedral = 0.0
+    else:
+        span, thick = sy, sz
+        dihedral = sz * dihedral_frac
+
+    root_thick = thick - (dihedral if orientation != "vertical" else 0.0)
+    tip_thick = root_thick * tip_thick_frac
+    if orientation == "vertical":
+        root_span, tip_span = -span * 0.5, span * 0.5
+        root_thick_center, tip_thick_center = 0.0, 0.0
+    else:
+        sign = -1.0 if tip_direction == "left" else 1.0
+        root_span, tip_span = -sign * span * 0.5, sign * span * 0.5
+        root_thick_center, tip_thick_center = -dihedral * 0.5, dihedral * 0.5
+
+    root_half_chord = sx * 0.5
+    tip_half_chord = tip_chord * 0.5
+    root_half_thick = root_thick * 0.5
+    tip_half_thick = tip_thick * 0.5
+
+    def _corner(cx: float, s: float, t: float) -> Tuple[float, float, float]:
+        if orientation == "vertical":
+            return (cx, t, s)
+        return (cx, s, t)
+
+    root_c = (
+        _corner(root_center_x - root_half_chord, root_span, root_thick_center - root_half_thick),
+        _corner(root_center_x + root_half_chord, root_span, root_thick_center - root_half_thick),
+        _corner(root_center_x + root_half_chord, root_span, root_thick_center + root_half_thick),
+        _corner(root_center_x - root_half_chord, root_span, root_thick_center + root_half_thick),
+    )
+    tip_c = (
+        _corner(tip_center_x - tip_half_chord, tip_span, tip_thick_center - tip_half_thick),
+        _corner(tip_center_x + tip_half_chord, tip_span, tip_thick_center - tip_half_thick),
+        _corner(tip_center_x + tip_half_chord, tip_span, tip_thick_center + tip_half_thick),
+        _corner(tip_center_x - tip_half_chord, tip_span, tip_thick_center + tip_half_thick),
+    )
+    vertices = list(root_c) + list(tip_c)
+    faces = [
+        [0, 1, 2, 3],
+        [7, 6, 5, 4],
+        [0, 4, 5, 1],
+        [1, 5, 6, 2],
+        [2, 6, 7, 3],
+        [3, 7, 4, 0],
+    ]
+    mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=True)
+    if mesh.volume < 0:
+        mesh.invert()
+    mesh.apply_translation(part.position)
+    return mesh
+
+
 COMPOUND_BUILDERS: Dict[str, Callable[[PartSpec], trimesh.Trimesh]] = {
     "wheel_hub": _build_wheel_hub_mesh,
     "wheel": _build_wheel_hub_mesh,
@@ -203,6 +402,10 @@ COMPOUND_BUILDERS: Dict[str, Callable[[PartSpec], trimesh.Trimesh]] = {
     "bracket": _build_flanged_bracket_mesh,
     "cylinder": _build_cylinder_mesh,
     "sphere": _build_sphere_mesh,
+    "cone": _build_cone_mesh,
+    "revolve": _build_revolve_mesh,
+    "lathe": _build_revolve_mesh,
+    "wing": _build_wing_mesh,
 }
 
 

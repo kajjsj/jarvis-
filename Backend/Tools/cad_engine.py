@@ -108,22 +108,50 @@ def slugify_name(name: str, fallback: str = "assembly_v1") -> str:
     return cleaned or fallback
 
 
-def _part(pid: str, label: str, size, location, explode=(0.0, 0.0, 0.4), kind: str = "box", is_container: bool = False) -> Dict[str, Any]:
-    return {"id": pid, "label": label, "kind": kind, "is_container": is_container, "size": list(size), "location": list(location), "explode": list(explode)}
+def _part(pid: str, label: str, size, location, explode=(0.0, 0.0, 0.4), kind: str = "box", is_container: bool = False, **params) -> Dict[str, Any]:
+    entry: Dict[str, Any] = {"id": pid, "label": label, "kind": kind, "is_container": is_container, "size": list(size), "location": list(location), "explode": list(explode)}
+    if params:
+        entry["params"] = params
+    return entry
+
+
+def _sanitize_params(raw: Any) -> Dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {}
+    clean: Dict[str, Any] = {}
+    for key, value in raw.items():
+        if isinstance(value, bool) or isinstance(value, (int, float, str)) or (isinstance(value, (list, tuple)) and len(value) <= 32):
+            clean[str(key)[:32]] = value
+    return clean
 
 
 _BUILTIN_BLUEPRINTS: Dict[str, List[Dict[str, Any]]] = {
     "helicopter": [
-        _part("fuselage", "Fuselage", [1.6, 0.7, 0.6], [0.0, 0.0, 0.8]),
-        _part("cockpit", "Cockpit", [0.5, 0.6, 0.45], [0.85, 0.0, 0.85], is_container=True),
-        _part("tail_boom", "Tail Boom", [1.4, 0.18, 0.18], [-1.4, 0.0, 0.95]),
-        _part("tail_fin", "Tail Fin", [0.12, 0.5, 0.45], [-2.05, 0.0, 1.25]),
-        _part("tail_rotor", "Tail Rotor", [0.06, 0.9, 0.08], [-2.1, 0.35, 1.25]),
-        _part("rotor_mast", "Rotor Mast", [0.12, 0.12, 0.3], [0.0, 0.0, 1.25]),
-        _part("rotor_blade_a", "Main Rotor Blade A", [3.2, 0.12, 0.04], [0.0, 0.0, 1.42]),
-        _part("rotor_blade_b", "Main Rotor Blade B", [0.12, 3.2, 0.04], [0.0, 0.0, 1.42]),
-        _part("skid_left", "Left Skid", [1.4, 0.12, 0.08], [0.1, 0.40, 0.45]),
-        _part("skid_right", "Right Skid", [1.4, 0.12, 0.08], [0.1, -0.40, 0.45]),
+        _part("fuselage", "Fuselage", [2.0, 0.8, 0.7], [0.2, 0.0, 0.9], kind="fuselage"),
+        _part("cockpit", "Cockpit", [0.5, 0.62, 0.5], [1.2, 0.0, 0.95], is_container=True),
+        _part("exhaust", "Engine Exhaust", [0.3, 0.14, 0.14], [-0.7, 0.28, 1.1], kind="cylinder", axis="x"),
+        _part("tail_boom", "Tail Boom", [1.5, 0.16, 0.16], [-1.45, 0.0, 1.05], kind="cylinder", axis="x"),
+        _part("tail_fin", "Tail Fin", [0.45, 0.1, 0.7], [-2.1, 0.0, 1.5], kind="wing", orientation="vertical", tip_chord_frac=0.45, sweep_frac=0.3),
+        _part("tail_rotor", "Tail Rotor", [0.35, 0.95, 0.95], [-2.2, 0.12, 1.5], kind="rotor", axis="x", blade_count=3),
+        _part("rotor_mast", "Rotor Mast", [0.14, 0.14, 0.4], [0.1, 0.0, 1.45], kind="cylinder"),
+        _part("main_rotor", "Main Rotor", [3.4, 3.4, 0.4], [0.1, 0.0, 1.6], kind="rotor", blade_count=4),
+        _part("skid_left", "Left Skid", [1.6, 0.12, 0.08], [0.2, 0.40, 0.47]),
+        _part("skid_right", "Right Skid", [1.6, 0.12, 0.08], [0.2, -0.40, 0.47]),
+    ],
+    "jet": [
+        _part("fuselage", "Fuselage", [4.2, 1.0, 1.0], [0.0, 0.0, 1.3], kind="revolve", axis="x",
+              profile=[[0.0, 0.0], [0.3, 0.06], [0.62, 0.18], [0.85, 0.35], [1.0, 0.55], [0.95, 0.78], [0.6, 0.93], [0.0, 1.0]]),
+        _part("windshield", "Cockpit Windshield", [0.06, 0.64, 0.34], [1.35, 0.0, 1.55], is_container=True),
+        _part("wing_left", "Left Wing", [1.7, 2.3, 0.16], [-0.35, 1.65, 1.05], kind="wing", tip="right", tip_chord_frac=0.4, sweep_frac=0.45, dihedral_frac=0.15),
+        _part("wing_right", "Right Wing", [1.7, 2.3, 0.16], [-0.35, -1.65, 1.05], kind="wing", tip="left", tip_chord_frac=0.4, sweep_frac=0.45, dihedral_frac=0.15),
+        _part("engine_left", "Left Engine", [1.2, 0.6, 0.6], [-1.5, 0.62, 1.05], kind="revolve", axis="x",
+              profile=[[0.0, 0.0], [0.7, 0.05], [1.0, 0.2], [1.0, 0.75], [0.85, 0.9], [0.0, 1.0]]),
+        _part("engine_right", "Right Engine", [1.2, 0.6, 0.6], [-1.5, -0.62, 1.05], kind="revolve", axis="x",
+              profile=[[0.0, 0.0], [0.7, 0.05], [1.0, 0.2], [1.0, 0.75], [0.85, 0.9], [0.0, 1.0]]),
+        _part("vfin", "Tail Fin", [1.1, 0.14, 1.5], [-1.8, 0.0, 2.2], kind="wing", orientation="vertical", tip_chord_frac=0.4, sweep_frac=0.45),
+        _part("htail", "Tail Plane", [0.9, 1.9, 0.12], [-1.95, 0.0, 2.95], kind="wing", tip_chord_frac=0.75, sweep_frac=0.25),
+        _part("gear_nose", "Nose Gear", [0.12, 0.12, 0.8], [1.5, 0.0, 0.4], kind="cylinder"),
+        _part("gear_main", "Main Gear", [0.35, 1.5, 0.7], [-1.0, 0.0, 0.45]),
     ],
     "car": [
         _part("chassis", "Chassis", [3.6, 1.6, 0.5], [0.0, 0.0, 0.55]),
@@ -226,7 +254,8 @@ _BLUEPRINT_KEYWORDS: Dict[str, str] = {
     r"\b(robot|android|droid)\b": "robot",
     r"\b(table|desk)\b": "table",
     r"\b(chair|stool|seat)\b": "chair",
-    r"\b(airplane|aeroplane|plane|jet)\b": "airplane",
+    r"\b(private\s+jet|business\s+jet|learjet|gulfstream|jet)\b": "jet",
+    r"\b(airplane|aeroplane|plane)\b": "airplane",
     r"\b(dog|cat|animal|cow|horse|lion|tiger|elephant)\b": "animal",
     r"\b(tree|palm|pine)\b": "tree",
     r"\b(car|sedan|suv|vehicle)\b": "car",
@@ -587,6 +616,7 @@ def _validate_parts_spec(raw: Any, max_parts: int = MAX_PART_BUDGET) -> Optional
                 "label": str(item.get("label") or part_id)[:60],
                 "kind": kind,
                 "is_container": bool(item.get("is_container", False)),
+                "params": _sanitize_params(item.get("params")),
                 "size": [_snap(max(0.05, min(20.0, s))) for s in _clamp_triple(item.get("size"), (1.0, 1.0, 1.0), -50.0, 50.0)],
                 "location": _snap_triple(_clamp_triple(item.get("location"), (0.0, 0.0, 0.0), -50.0, 50.0)),
                 "explode": _snap_triple(_clamp_triple(item.get("explode"), (0.0, 0.0, 0.4), -50.0, 50.0)),
@@ -703,7 +733,12 @@ def generate_parts_spec_with_llm(
         "Before writing JSON, mentally list the object's real anatomy - main body, cabin or cockpit, "
         "wheels or wings or rotors or legs, tail or arms or handles, small details - and give each "
         "component its own part. Never design fewer than 5 parts for vehicles, animals, machines or "
-        "buildings. Start from simple recognizable proportions." + vocab_block
+        "buildings. Start from simple recognizable proportions.\n"
+        "Advanced part kinds: fuselage (tapered body), revolve (smooth body; params: axis 'x'/'y'/'z', "
+        "optional profile [[radius_frac, length_frac], ...]), cone, wing (wings AND tail fins; params: "
+        "orientation 'vertical', tip_chord_frac, sweep_frac, dihedral_frac), wheel, rotor (params: "
+        "blade_count, axis), cylinder (params: axis). Use fuselage/revolve for smooth bodies and wing "
+        "for wings and tail fins." + vocab_block
     )
     data = None
     parts = None
@@ -821,6 +856,7 @@ def _build_spec_parts(
                     position=part["location"],
                     explode=part.get("explode") or (0.0, 0.0, 0.0),
                     is_container=bool(part.get("is_container", False)),
+                    params=part.get("params") or {},
                 )
                 built = _cad_mesh.build_part_mesh(part_spec)
             except Exception:
