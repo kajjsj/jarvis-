@@ -1,5 +1,12 @@
-from googlesearch import search
-from groq import Groq
+try:
+    from googlesearch import search
+except Exception:
+    search = None
+
+try:
+    from groq import Groq
+except Exception:
+    Groq = None
 from json import load, dump
 import datetime
 from dotenv import dotenv_values
@@ -10,7 +17,10 @@ Username = env_vars.get("Username")
 AssistantName = env_vars.get("AssistantName")
 GROQ_API_KEY = env_vars.get("GROQ_API_KEY")
 
-client = Groq(api_key=GROQ_API_KEY)
+try:
+    client = Groq(api_key=GROQ_API_KEY) if (Groq is not None and GROQ_API_KEY) else None
+except Exception:
+    client = None
 
 System = f"""Hello, I am {Username}, You are a very accurate and advanced AI chatbot named {AssistantName} which has real-time up-to-date information from the internet.
 *** Provide Answers In a Professional Way, make sure to add full stops, commas, question marks, and use proper grammar.***
@@ -25,7 +35,15 @@ except:
 
 
 def GoogleSearch(query):
-    results = list(search(query, advanced=True, num_results=5))
+    if search is None:
+        return (
+            "Web search unavailable: the 'googlesearch-python' package is not installed. "
+            "Install it with: pip install googlesearch-python"
+        )
+    try:
+        results = list(search(query, advanced=True, num_results=5))
+    except Exception as exc:
+        return f"Web search error: {exc}"
     Answer = f"The search results for '{query}' are:\n[start]\n"
 
     for i in results:
@@ -71,33 +89,45 @@ def Information():
 def RealtimeSearchEngine(Prompt):
     global SystemChatBot, messages
 
-    with open(r"Data\ChatLog.json", "r") as f:
-        messages = load(f)
+    try:
+        with open(r"Data\ChatLog.json", "r") as f:
+            messages = load(f)
+    except Exception:
+        messages = []
     messages.append({"role": "user", "content": Prompt})
 
-    systemChatBot.append({"role": "user", "content": GoogleSearch(Prompt)})
-
-    completion = client.chat.completions.create(
-            model="openai/gpt-oss-20b",  # Matches the working self-serve model in Chatbot.py
-            messages=systemChatBot + [{"role": "user", "content": Information()}] + messages,
-            max_tokens=2000,
-            temperature=0.7,
-            top_p=1,
-            stream=True,
-            stop=None
-        )
+    search_results = GoogleSearch(Prompt)
+    systemChatBot.append({"role": "user", "content": search_results})
 
     Answer = ""
+    if client is None:
+        Answer = search_results
+    else:
+        try:
+            completion = client.chat.completions.create(
+                model="openai/gpt-oss-20b",  # Matches the working self-serve model in Chatbot.py
+                messages=systemChatBot + [{"role": "user", "content": Information()}] + messages,
+                max_tokens=2000,
+                temperature=0.7,
+                top_p=1,
+                stream=True,
+                stop=None
+            )
 
-    for chunks in completion:
-        if chunks.choices[0].delta.content:
-            Answer += chunks.choices[0].delta.content
+            for chunks in completion:
+                if chunks.choices[0].delta.content:
+                    Answer += chunks.choices[0].delta.content
+        except Exception as exc:
+            Answer = search_results
 
     Answer = Answer.strip().replace("</s>", "")
     messages.append({"role": "assistant", "content": Answer})
 
-    with open(r"Data\ChatLog.json", "w") as f:
-        dump(messages, f, indent=4)
+    try:
+        with open(r"Data\ChatLog.json", "w") as f:
+            dump(messages, f, indent=4)
+    except Exception:
+        pass
 
     systemChatBot.pop()
     return AnswerModifier(Answer)
