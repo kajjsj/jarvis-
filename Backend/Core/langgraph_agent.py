@@ -1,5 +1,6 @@
 import json
 import os
+import time
 from typing import Any, Callable, Dict, List, Optional, TypedDict
 from Backend.Core.brain_adapter import BrainAdapter, BrainConfig
 from Backend.Core.gateway import JarvisGateway
@@ -88,8 +89,12 @@ class LangGraphReActRunner:
         system_prompt = (
             "You are Jarvis in Layer 2, a direct personal AI assistant. Answer questions "
             "directly and helpfully instead of deflecting with canned 'I can't help with that' "
-            "phrases. Use tools only when helpful, and route mutating actions through registered "
-            "tools. Respond with STRICT JSON only.\n"
+            "phrases. Use tools when helpful, and route mutating actions through registered "
+            "tools. For anything time-sensitive or real-time - weather, news, current events, prices, "
+            "sports scores, or questions about today/now - you MUST call the web_search tool first "
+            "(when it is listed in available_tools) and base your reply on its results; never answer "
+            "current facts from memory. Always put your final reply in the text field - never return "
+            "an empty text. Respond with STRICT JSON only.\n"
             'Allowed schemas:\n'
             '1) {"action": "tool", "tool": "<name>", "args": {...}}\n'
             '2) {"action": "respond", "text": "<final answer>"}'
@@ -129,21 +134,25 @@ class LangGraphReActRunner:
                 steps=state["steps"], max_steps=state["max_steps"]
             )
             raw = self.llm_complete(sys_p, usr_p)
+            print(f"[BRAIN] turn={state['session_id']} step={state['steps'] + 1} raw_len={len(str(raw or ''))}", flush=True)
             parsed = _extract_json_object(raw) or {"action": "respond", "text": str(raw or "").strip()}
             action = str(parsed.get("action") or "respond").strip().lower()
             if action != "tool":
                 reply_text = str(parsed.get("text") or parsed.get("response") or raw or "").strip()
                 return {
-                    "final_response": reply_text or "Done.",
+                    "final_response": reply_text or ("" if state["observations"] else "Done."),
                     "steps": state["steps"] + 1,
                 }
             tool_name = str(parsed.get("tool") or "").strip()
             tool_args = parsed.get("args") if isinstance(parsed.get("args"), dict) else {}
             spec = self.gateway.tools.get(tool_name)
             if not spec:
+                print(f"[BRAIN] tool '{tool_name}' is not registered; available: {sorted(self.gateway.tools)}", flush=True)
                 obs = list(state["observations"]) + [f"Tool '{tool_name}' is not registered."]
                 return {"observations": obs, "steps": state["steps"] + 1}
+            _tool_t0 = time.perf_counter()
             res = self.gateway.invoke_tool(tool_name, tool_args)
+            print(f"[TIMING] turn={state['session_id']} tool:{tool_name}={time.perf_counter() - _tool_t0:.2f}s ok={res.get('ok')}", flush=True)
             # Route gated/write tools straight to /pending HITL and pause graph execution.
             if spec.risk_level != "read" and res.get("confirmation_required"):
                 return {
