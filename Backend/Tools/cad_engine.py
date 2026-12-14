@@ -9,8 +9,10 @@ from Backend.Core.path_utils import normalize_win_path
 
 try:
     from Backend.Tools import cad_schema_math as _cad_schema
+    from Backend.Tools import cad_mesh_builder as _cad_mesh
 except Exception:
     _cad_schema = None
+    _cad_mesh = None
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 MODELS_DIR = ROOT_DIR / "Data" / "workspace" / "models"
@@ -546,6 +548,8 @@ def _clamp_triple(value: Any, default: Tuple[float, float, float], lo: float, hi
 MAX_PART_BUDGET = 10
 GRID_STEP = 0.05
 KNOWN_PART_KINDS = {"box", "cylinder", "sphere", "wedge", "panel", "hub", "mount"}
+if _cad_mesh is not None:
+    KNOWN_PART_KINDS |= set(_cad_mesh.COMPOUND_BUILDERS.keys())
 
 
 def _snap(value: float, step: float = GRID_STEP) -> float:
@@ -805,9 +809,51 @@ def _build_spec_parts(
     parts: List[Tuple[str, Any]] = []
     manifest_parts: List[Dict[str, Any]] = []
     for part in validated:
-        mesh = trimesh_mod.creation.box(extents=part["size"])
-        mesh.apply_translation(part["location"])
-        parts.append((part["id"], mesh))
+        built = None
+        failed = False
+        if _cad_mesh is not None and _cad_schema is not None:
+            try:
+                part_spec = _cad_schema.PartSpec(
+                    id=part["id"],
+                    label=part.get("label") or part["id"],
+                    kind=str(part.get("kind") or "box"),
+                    size=part["size"],
+                    position=part["location"],
+                    explode=part.get("explode") or (0.0, 0.0, 0.0),
+                    is_container=bool(part.get("is_container", False)),
+                )
+                built = _cad_mesh.build_part_mesh(part_spec)
+            except Exception:
+                built = None
+                failed = True
+        else:
+            try:
+                built = trimesh_mod.creation.box(extents=part["size"])
+                built.apply_translation(part["location"])
+            except Exception:
+                built = None
+                failed = True
+        if failed or built is None:
+            ghost_id = f"ghost_{part['id']}"
+            ghost_mesh = trimesh_mod.creation.box(extents=part["size"])
+            ghost_mesh.apply_translation(part["location"])
+            parts.append((ghost_id, ghost_mesh))
+            manifest_parts.append(
+                {
+                    "id": ghost_id,
+                    "source_id": part["id"],
+                    "label": part["label"],
+                    "kind": part.get("kind", "box"),
+                    "is_container": bool(part.get("is_container", False)),
+                    "explode": part["explode"],
+                    "ghost": True,
+                    "reason": "error",
+                    "size": part["size"],
+                    "location": part["location"],
+                }
+            )
+            continue
+        parts.append((part["id"], built))
         manifest_parts.append(
             {
                 "id": part["id"],
@@ -880,10 +926,19 @@ def _generate_procedural_mesh(
         "parts": manifest_parts,
     }
     if shape_type == "custom":
-        quality = _evaluate_parts_quality(_validate_parts_spec(spec.get("parts") if isinstance(spec, dict) else None))
+        validated = _validate_parts_spec(spec.get("parts") if isinstance(spec, dict) else None)
+        failed_parts = [p for p in manifest_parts if isinstance(p, dict) and p.get("ghost")]
+        failed_ids = {str(p.get("source_id") or "") for p in failed_parts}
+        parts_for_quality = [p for p in (validated or []) if p.get("id") not in failed_ids]
+        quality = _evaluate_parts_quality(parts_for_quality) if parts_for_quality else None
         if quality:
             quality.pop("_specs", None)
+            if failed_parts:
+                quality["status"] = "partial_fidelity"
+                quality["recipe_eligible"] = False
             manifest.update(quality)
+        if failed_parts:
+            manifest["failed_parts"] = failed_parts
     out_manifest.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return str(out_glb), str(out_manifest)
 
@@ -939,10 +994,26 @@ def _build_artifact_for_turn(
     }
     if success and isinstance(spec, dict) and isinstance(spec.get("parts"), list) and spec.get("parts"):
         try:
+            saved_manifest = None
+            if manifest_path:
+                try:
+                    loaded = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        saved_manifest = loaded
+                except Exception:
+                    saved_manifest = None
+            failed_ids = set()
+            if saved_manifest:
+                for failed_entry in saved_manifest.get("failed_parts") or []:
+                    if isinstance(failed_entry, dict) and failed_entry.get("source_id"):
+                        failed_ids.add(str(failed_entry["source_id"]))
             validated_parts = _validate_parts_spec(spec.get("parts"))
-            quality = _evaluate_parts_quality(validated_parts)
+            quality = _evaluate_parts_quality([p for p in (validated_parts or []) if p.get("id") not in failed_ids])
             if quality is not None:
                 quality["shape_type"] = shape_type
+                if saved_manifest and saved_manifest.get("status") == "partial_fidelity":
+                    quality["status"] = "partial_fidelity"
+                    quality["recipe_eligible"] = False
                 payload["build_status"] = quality.get("status")
                 payload["quality_score"] = quality.get("quality_score")
             if _recipe_gate(store, model_name, quality) and store is not None and hasattr(store, "record_pattern"):
