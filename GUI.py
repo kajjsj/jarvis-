@@ -751,8 +751,15 @@ class ChatSection(QWidget):
                 except OSError:
                     pass
 
+        prev_assistant_line = None
         for ln in lines:
             role = "user" if ln.lower().startswith(("you:", "user:")) else "assistant"
+            if role == "assistant":
+                if ln.strip() and ln.strip() == prev_assistant_line:
+                    continue
+                prev_assistant_line = ln.strip()
+            else:
+                prev_assistant_line = None
             self.addMessage(message=ln, role=role)
 
     def _get_runtime(self):
@@ -2198,11 +2205,18 @@ class MainWindow(QMainWindow):
         if hasattr(self, "message_screen") and self.message_screen is not None:
             self.message_screen.clear_chat()
             if transcript:
+                prev_assistant_line = None
                 for line in transcript.splitlines():
                     line = line.strip()
                     if not line:
                         continue
                     role = "user" if line.lower().startswith(("you:", "user:")) else "assistant"
+                    if role == "assistant":
+                        if line == prev_assistant_line:
+                            continue
+                        prev_assistant_line = line
+                    else:
+                        prev_assistant_line = None
                     self.message_screen.chat_section.addMessage(message=line, role=role)
         if hasattr(self, "stacked_widget") and self.stacked_widget is not None:
             self.stacked_widget.setCurrentIndex(1)

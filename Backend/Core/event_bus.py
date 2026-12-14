@@ -43,8 +43,8 @@ class JarvisEventBus:
         else:
             self._subscribers.setdefault(event_type, []).append(handler)
 
-    def publish(self, event: JarvisEvent) -> None:
-        if self.store and event.event_type in ("user_message", "assistant_message"):
+    def publish(self, event: JarvisEvent, log_to_store: bool = True) -> None:
+        if self.store and log_to_store and event.event_type in ("user_message", "assistant_message"):
             role = "user" if event.event_type == "user_message" else "assistant"
             text = str(event.payload.get("text", ""))
             if text:
@@ -84,7 +84,8 @@ class JarvisEventBus:
                 channel=channel,
                 session_id=session_id,
                 payload={"text": response_text},
-            )
+            ),
+            log_to_store=False,
         )
 
     def set_mic_state(self, enabled: bool, channel: str = "gui", session_id: str = "default") -> None:
