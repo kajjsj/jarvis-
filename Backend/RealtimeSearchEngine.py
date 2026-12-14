@@ -1,4 +1,9 @@
 try:
+    from ddgs import DDGS
+except Exception:
+    DDGS = None
+
+try:
     from googlesearch import search
 except Exception:
     search = None
@@ -34,10 +39,21 @@ except Exception:
 
 
 def GoogleSearch(query):
+    if DDGS is not None:
+        try:
+            results = list(DDGS().text(query, max_results=5))
+        except Exception:
+            results = []
+        if results:
+            Answer = f"The search results for '{query}' are:\n[start]\n"
+            for r in results:
+                Answer += f"Title: {r.get('title', '')}\nDescription: {r.get('body', '')}\n\n"
+            Answer += "[end]"
+            return Answer
     if search is None:
         return (
-            "Web search unavailable: the 'googlesearch-python' package is not installed. "
-            "Install it with: pip install googlesearch-python"
+            "Web search unavailable: install a search backend with "
+            "pip install ddgs (preferred) or pip install googlesearch-python"
         )
     try:
         results = list(search(query, advanced=True, num_results=5))
@@ -46,7 +62,6 @@ def GoogleSearch(query):
     Answer = f"The search results for '{query}' are:\n[start]\n"
 
     for i in results:
-        # Use getattr to safely access attributes even if typed as str/Any by static analysis
         title = getattr(i, 'title', str(i))
         description = getattr(i, 'description', '')
         Answer += f"Title: {title}\nDescription: {description}\n\n"
