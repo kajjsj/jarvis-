@@ -134,8 +134,10 @@ def _load_gui_runner() -> Tuple[str, Callable[..., Any]]:
 
 
 def main() -> None:
+    _startup_t0 = time.perf_counter()
     _prepare_environment()
     module_name, runner = _load_gui_runner()
+    print(f"[STARTUP] gui_module_import={time.perf_counter() - _startup_t0:.2f}s", flush=True)
 
     # Manage JarvisRuntime lifecycle for primary PyQt5 GUI entrypoints
     if module_name in ("GUI_2", "Frontend.GUI") and getattr(runner, "__name__", "") == "GraphicalUserInterface":
@@ -145,7 +147,9 @@ def main() -> None:
         app = QApplication.instance() or QApplication(sys.argv)
 
         # Initialize the core backend runtime (without auto-starting services before window setup)
+        _runtime_t0 = time.perf_counter()
         runtime = create_jarvis_runtime(start_services=False)
+        print(f"[STARTUP] runtime_creation={time.perf_counter() - _runtime_t0:.2f}s (llm router, stores, langgraph)", flush=True)
 
         # Check if runner accepts a 'runtime' parameter
         code_obj = getattr(runner, "__code__", None)
@@ -193,9 +197,11 @@ def main() -> None:
             )
             bridge_holder["bridge"] = voice_bridge
             voice_bridge.start()
+            print(f"[STARTUP] voice_bridge_start={time.perf_counter() - _startup_t0:.2f}s", flush=True)
             runtime.voice_bridge = voice_bridge
 
             # 2. Launch the GUI (This blocks on app.exec_() until the window is closed)
+            print(f"[STARTUP] pre_gui_total={time.perf_counter() - _startup_t0:.2f}s (window opens next)", flush=True)
             if accepts_runtime:
                 exit_code = runner(runtime=runtime)
             else:
