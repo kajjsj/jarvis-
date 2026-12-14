@@ -7,6 +7,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from Backend.Tools.blender_bridge import make_blender_external_builder
 from Backend.Core.path_utils import normalize_win_path
 
+try:
+    from Backend.Tools import cad_schema_math as _cad_schema
+except Exception:
+    _cad_schema = None
+
 ROOT_DIR = Path(__file__).resolve().parents[2]
 MODELS_DIR = ROOT_DIR / "Data" / "workspace" / "models"
 _BLENDER_WORKER = Path(__file__).resolve().parent / "blender_3d_builder.py"
@@ -115,8 +120,8 @@ _BUILTIN_BLUEPRINTS: Dict[str, List[Dict[str, Any]]] = {
         _part("rotor_mast", "Rotor Mast", [0.12, 0.12, 0.3], [0.0, 0.0, 1.25]),
         _part("rotor_blade_a", "Main Rotor Blade A", [3.2, 0.12, 0.04], [0.0, 0.0, 1.42]),
         _part("rotor_blade_b", "Main Rotor Blade B", [0.12, 3.2, 0.04], [0.0, 0.0, 1.42]),
-        _part("skid_left", "Left Skid", [1.4, 0.08, 0.08], [0.1, 0.45, 0.35]),
-        _part("skid_right", "Right Skid", [1.4, 0.08, 0.08], [0.1, -0.45, 0.35]),
+        _part("skid_left", "Left Skid", [1.4, 0.12, 0.08], [0.1, 0.40, 0.45]),
+        _part("skid_right", "Right Skid", [1.4, 0.12, 0.08], [0.1, -0.40, 0.45]),
     ],
     "car": [
         _part("chassis", "Chassis", [3.6, 1.6, 0.5], [0.0, 0.0, 0.55]),
@@ -150,11 +155,11 @@ _BUILTIN_BLUEPRINTS: Dict[str, List[Dict[str, Any]]] = {
     ],
     "house": [
         _part("walls", "Walls", [4.0, 3.0, 2.2], [0.0, 0.0, 1.1]),
-        _part("roof", "Roof", [4.4, 3.4, 0.9], [0.0, 0.0, 2.75]),
+        _part("roof", "Roof", [4.4, 3.4, 0.9], [0.0, 0.0, 2.6]),
         _part("door", "Door", [0.9, 0.1, 1.8], [0.0, 1.52, 0.9], is_container=True),
         _part("window_left", "Left Window", [0.8, 0.1, 0.8], [1.2, 1.52, 1.4], is_container=True),
         _part("window_right", "Right Window", [0.8, 0.1, 0.8], [-1.2, 1.52, 1.4], is_container=True),
-        _part("chimney", "Chimney", [0.4, 0.4, 0.8], [1.2, 0.8, 3.5]),
+        _part("chimney", "Chimney", [0.4, 0.4, 0.8], [1.2, 0.8, 3.3]),
     ],
     "robot": [
         _part("torso", "Torso", [0.9, 0.5, 1.1], [0.0, 0.0, 1.5]),
@@ -188,8 +193,8 @@ _BUILTIN_BLUEPRINTS: Dict[str, List[Dict[str, Any]]] = {
         _part("vertical_stabilizer", "Vertical Stabilizer", [0.5, 0.08, 0.7], [-1.4, 0.0, 1.5]),
         _part("engine_left", "Left Engine", [0.7, 0.35, 0.35], [0.3, 1.2, 0.85]),
         _part("engine_right", "Right Engine", [0.7, 0.35, 0.35], [0.3, -1.2, 0.85]),
-        _part("gear_left", "Left Landing Gear", [0.15, 0.15, 0.5], [0.4, 0.5, 0.4]),
-        _part("gear_right", "Right Landing Gear", [0.15, 0.15, 0.5], [0.4, -0.5, 0.4]),
+        _part("gear_left", "Left Landing Gear", [0.15, 0.15, 0.5], [0.4, 0.3, 0.65]),
+        _part("gear_right", "Right Landing Gear", [0.15, 0.15, 0.5], [0.4, -0.3, 0.65]),
     ],
     "animal": [
         _part("body", "Body", [1.0, 0.45, 0.5], [0.0, 0.0, 0.65]),
@@ -203,7 +208,7 @@ _BUILTIN_BLUEPRINTS: Dict[str, List[Dict[str, Any]]] = {
         _part("tail", "Tail", [0.35, 0.08, 0.08], [-0.6, 0.0, 0.85]),
     ],
     "tree": [
-        _part("trunk", "Trunk", [0.25, 0.25, 1.2], [0.0, 0.0, 0.6]),
+        _part("trunk", "Trunk", [0.25, 0.25, 1.4], [0.0, 0.0, 0.7]),
         _part("foliage_lower", "Lower Foliage", [1.6, 1.6, 0.5], [0.0, 0.0, 1.55]),
         _part("foliage_middle", "Middle Foliage", [1.2, 1.2, 0.45], [0.0, 0.0, 2.0]),
         _part("foliage_top", "Top Foliage", [0.8, 0.8, 0.4], [0.0, 0.0, 2.4]),
@@ -586,6 +591,88 @@ def _validate_parts_spec(raw: Any, max_parts: int = MAX_PART_BUDGET) -> Optional
     return parts or None
 
 
+def _evaluate_parts_quality(parts: Optional[List[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
+    """Runs schema-math validation (collisions, connectivity, quality score) on a validated parts list."""
+    if _cad_schema is None or not parts:
+        return None
+    try:
+        specs = []
+        for idx, part in enumerate(parts):
+            if not isinstance(part, dict):
+                continue
+            specs.append(
+                _cad_schema.PartSpec(
+                    id=str(part.get("id") or f"part_{idx + 1}"),
+                    label=str(part.get("label") or part.get("id") or f"part_{idx + 1}"),
+                    kind=str(part.get("kind") or "box"),
+                    size=part.get("size") or (0.2, 0.2, 0.2),
+                    position=part.get("location") or part.get("position") or (0.0, 0.0, 0.0),
+                    explode=part.get("explode") or (0.0, 0.0, 0.0),
+                    is_container=bool(part.get("is_container", False)),
+                )
+            )
+        if not specs:
+            return None
+        collision_warnings, collision_rejects = _cad_schema.evaluate_collisions(specs)
+        connected_ratio, disconnected = _cad_schema.compute_connectivity_ratio(specs)
+        quality_score = _cad_schema.compute_recipe_quality_score(specs, connected_ratio)
+        status = "full_fidelity" if not collision_rejects else "partial_fidelity"
+        return {
+            "up_axis": "Z",
+            "status": status,
+            "collision_warnings": [list(w) for w in collision_warnings],
+            "collision_rejects": [list(r) for r in collision_rejects],
+            "disconnected_parts": list(disconnected),
+            "connected_ratio": round(connected_ratio, 4),
+            "quality_score": quality_score,
+            "recipe_eligible": status == "full_fidelity",
+            "_specs": specs,
+        }
+    except Exception:
+        return None
+
+
+def _existing_recipe_score(store: Any, model_name: str) -> Optional[float]:
+    """Reads the stored quality score of a previously learned recipe with the same model name."""
+    if store is None or not hasattr(store, "get_patterns"):
+        return None
+    try:
+        patterns = store.get_patterns(pattern_type="cad_recipe", min_confidence=0.0)
+    except Exception:
+        return None
+    if not isinstance(patterns, list):
+        return None
+    for pat in patterns:
+        data = pat.get("data") if isinstance(pat, dict) else {}
+        if isinstance(data, dict) and str(data.get("model_name") or "") == str(model_name):
+            score = data.get("quality_score")
+            if isinstance(score, (int, float)):
+                return float(score)
+    return None
+
+
+def _recipe_gate(store: Any, model_name: str, quality: Optional[Dict[str, Any]]) -> bool:
+    """Single Recipe Book gate: partial builds never save; upgrades need a strictly higher score."""
+    if _cad_schema is None or quality is None:
+        return True
+    if quality.get("status") != "full_fidelity":
+        return False
+    try:
+        manifest_model = _cad_schema.AssemblyManifest(
+            model_name=str(model_name),
+            shape_type=str(quality.get("shape_type") or "custom"),
+            parts=quality.get("_specs") or [],
+            failed_parts=[],
+            collision_warnings=[(w[0], w[1], float(w[2])) for w in quality.get("collision_warnings", [])],
+            disconnected_parts=list(quality.get("disconnected_parts", [])),
+            quality_score=float(quality.get("quality_score") or 0.0),
+        )
+        allowed, _score = _cad_schema.should_upgrade_recipe(manifest_model, _existing_recipe_score(store, model_name))
+        return bool(allowed)
+    except Exception:
+        return True
+
+
 def generate_parts_spec_with_llm(
     prompt: str,
     llm_complete: Optional[Callable[[str, str], str]],
@@ -792,6 +879,11 @@ def _generate_procedural_mesh(
         "kind": shape_type,
         "parts": manifest_parts,
     }
+    if shape_type == "custom":
+        quality = _evaluate_parts_quality(_validate_parts_spec(spec.get("parts") if isinstance(spec, dict) else None))
+        if quality:
+            quality.pop("_specs", None)
+            manifest.update(quality)
     out_manifest.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return str(out_glb), str(out_manifest)
 
@@ -847,16 +939,26 @@ def _build_artifact_for_turn(
     }
     if success and isinstance(spec, dict) and isinstance(spec.get("parts"), list) and spec.get("parts"):
         try:
-            if store is not None and hasattr(store, "record_pattern"):
+            validated_parts = _validate_parts_spec(spec.get("parts"))
+            quality = _evaluate_parts_quality(validated_parts)
+            if quality is not None:
+                quality["shape_type"] = shape_type
+                payload["build_status"] = quality.get("status")
+                payload["quality_score"] = quality.get("quality_score")
+            if _recipe_gate(store, model_name, quality) and store is not None and hasattr(store, "record_pattern"):
+                recipe_data = {
+                    "model_name": model_name,
+                    "shape_type": shape_type,
+                    "parts": validated_parts or spec.get("parts"),
+                    "sample_prompt": (prompt or "")[:200],
+                }
+                if quality is not None:
+                    recipe_data["quality_score"] = quality.get("quality_score")
+                    recipe_data["status"] = quality.get("status")
                 store.record_pattern(
                     pattern_type="cad_recipe",
                     pattern_key=f"cad_recipe:{model_name}",
-                    data={
-                        "model_name": model_name,
-                        "shape_type": shape_type,
-                        "parts": spec.get("parts"),
-                        "sample_prompt": (prompt or "")[:200],
-                    },
+                    data=recipe_data,
                     confidence_delta=0.2,
                 )
         except Exception:
