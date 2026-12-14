@@ -29,9 +29,8 @@ System = f"""Hello, I am {Username}, You are a very accurate and advanced AI cha
 try:
     with open(r"Data\ChatLog.json", "r") as f:
         messages = load(f)
-except:
-    with open(r"Data\ChatLog.json", "w") as f:
-        dump([], f)
+except Exception:
+    messages = []
 
 
 def GoogleSearch(query):
