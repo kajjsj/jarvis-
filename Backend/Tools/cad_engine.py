@@ -254,7 +254,7 @@ _BLUEPRINT_KEYWORDS: Dict[str, str] = {
     r"\b(robot|android|droid)\b": "robot",
     r"\b(table|desk)\b": "table",
     r"\b(chair|stool|seat)\b": "chair",
-    r"\b(private\s+jet|business\s+jet|learjet|gulfstream|jet)\b": "jet",
+    r"\b(private\s+jet|business\s+jet|learjet|gulfstream|jet(?![\s-]*ski))\b": "jet",
     r"\b(airplane|aeroplane|plane)\b": "airplane",
     r"\b(dog|cat|animal|cow|horse|lion|tiger|elephant)\b": "animal",
     r"\b(tree|palm|pine)\b": "tree",

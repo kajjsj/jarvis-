@@ -1,4 +1,4 @@
-﻿import * as THREE from './three.min.js';
+import * as THREE from './three.min.js';
 import { OrbitControls } from './addons/controls/OrbitControls.js';
 import { GLTFLoader } from './addons/loaders/GLTFLoader.js';
 import { STLLoader } from './addons/loaders/STLLoader.js';
@@ -290,6 +290,7 @@ function buildTrackedParts(rootObj, manifest) {
     if (!child.isMesh) return;
     const raw = (child.name || '').trim();
     if (!raw || /^(scene|rootnode|root)$/i.test(raw)) return;
+    if (isGhostNodeName(raw)) return;
     candidates.push(child);
   });
 
@@ -363,6 +364,51 @@ function ensureEdges(mesh) {
   }
 }
 
+function isGhostNodeName(name) {
+  return /^ghost_/i.test(String(name || '').trim());
+}
+
+function collectGhostNames(manifest) {
+  const names = new Set();
+  if (manifest && Array.isArray(manifest.failed_parts)) {
+    for (const item of manifest.failed_parts) {
+      if (!item) continue;
+      const ghostName = String(item.ghost_node_name || '').trim();
+      const partId = String(item.id || '').trim();
+      if (ghostName) names.add(ghostName.toLowerCase());
+      if (partId) names.add(`ghost_${partId}`.toLowerCase());
+    }
+  }
+  return names;
+}
+
+function isGhostMesh(obj) {
+  if (!obj || !obj.isMesh) return false;
+  if (obj.userData && obj.userData.isGhost) return true;
+  return isGhostNodeName(obj.name);
+}
+
+function applyGhostStyling(rootObj, manifest) {
+  const ghostNames = collectGhostNames(manifest);
+  rootObj.traverse((obj) => {
+    if (!obj.isMesh) return;
+    const rawName = String(obj.name || '').trim();
+    if (!isGhostNodeName(rawName) && !ghostNames.has(rawName.toLowerCase())) return;
+    const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+    for (const mat of mats) {
+      if (mat) mat.dispose();
+    }
+    obj.material = new THREE.MeshBasicMaterial({
+      color: 0xff4d4d,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.3,
+      depthWrite: false
+    });
+    obj.userData.isGhost = true;
+  });
+}
+
 function applyRenderMode() {
   const bp = Boolean(viewState.blueprint);
   scene.background = new THREE.Color(bp ? BLUEPRINT_BG : DEFAULT_BG);
@@ -371,7 +417,7 @@ function applyRenderMode() {
   const edgeHex = bp ? 0xffffff : 0x0b1220;
   const edgesWanted = Boolean(viewState.edges || bp);
   activeModelGroup.traverse((obj) => {
-    if (obj.isMesh && obj.material) {
+    if (obj.isMesh && obj.material && !isGhostMesh(obj)) {
       if (bp) {
         ensureEdges(obj);
       }
@@ -550,6 +596,7 @@ function finalizeLoadedGroup(group, manifestObj, placeholderFlag, overrides = {}
   );
 
   buildTrackedParts(activeModelGroup, activeManifest);
+  applyGhostStyling(activeModelGroup, activeManifest);
   if (isPlaceholder) {
     const el = document.createElement('div');
     el.className = 'part-label';
