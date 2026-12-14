@@ -101,6 +101,140 @@ def slugify_name(name: str, fallback: str = "assembly_v1") -> str:
     return cleaned or fallback
 
 
+def _part(pid: str, label: str, size, location, explode=(0.0, 0.0, 0.4)) -> Dict[str, Any]:
+    return {"id": pid, "label": label, "size": list(size), "location": list(location), "explode": list(explode)}
+
+
+_BUILTIN_BLUEPRINTS: Dict[str, List[Dict[str, Any]]] = {
+    "helicopter": [
+        _part("fuselage", "Fuselage", [1.6, 0.7, 0.6], [0.0, 0.0, 0.8]),
+        _part("cockpit", "Cockpit", [0.5, 0.6, 0.45], [0.85, 0.0, 0.85]),
+        _part("tail_boom", "Tail Boom", [1.4, 0.18, 0.18], [-1.4, 0.0, 0.95]),
+        _part("tail_fin", "Tail Fin", [0.12, 0.5, 0.45], [-2.05, 0.0, 1.25]),
+        _part("tail_rotor", "Tail Rotor", [0.06, 0.9, 0.08], [-2.1, 0.35, 1.25]),
+        _part("rotor_mast", "Rotor Mast", [0.12, 0.12, 0.3], [0.0, 0.0, 1.25]),
+        _part("rotor_blade_a", "Main Rotor Blade A", [3.2, 0.12, 0.04], [0.0, 0.0, 1.42]),
+        _part("rotor_blade_b", "Main Rotor Blade B", [0.12, 3.2, 0.04], [0.0, 0.0, 1.42]),
+        _part("skid_left", "Left Skid", [1.4, 0.08, 0.08], [0.1, 0.45, 0.35]),
+        _part("skid_right", "Right Skid", [1.4, 0.08, 0.08], [0.1, -0.45, 0.35]),
+    ],
+    "car": [
+        _part("chassis", "Chassis", [3.6, 1.6, 0.5], [0.0, 0.0, 0.55]),
+        _part("cabin", "Cabin", [1.8, 1.4, 0.55], [-0.2, 0.0, 1.05]),
+        _part("windshield", "Windshield", [0.12, 1.3, 0.45], [0.75, 0.0, 1.0]),
+        _part("wheel_fl", "Front Left Wheel", [0.55, 0.3, 0.55], [1.2, 0.85, 0.3]),
+        _part("wheel_fr", "Front Right Wheel", [0.55, 0.3, 0.55], [1.2, -0.85, 0.3]),
+        _part("wheel_rl", "Rear Left Wheel", [0.55, 0.3, 0.55], [-1.2, 0.85, 0.3]),
+        _part("wheel_rr", "Rear Right Wheel", [0.55, 0.3, 0.55], [-1.2, -0.85, 0.3]),
+    ],
+    "bus": [
+        _part("body", "Bus Body", [5.0, 2.0, 1.9], [0.0, 0.0, 1.35]),
+        _part("roof", "Roof", [5.0, 2.0, 0.12], [0.0, 0.0, 2.36]),
+        _part("window_strip", "Window Strip", [4.6, 2.05, 0.6], [0.0, 0.0, 1.9]),
+        _part("door", "Door", [0.9, 0.08, 1.5], [1.8, 1.02, 1.1]),
+        _part("wheel_fl", "Front Left Wheel", [0.7, 0.3, 0.7], [1.8, 1.0, 0.35]),
+        _part("wheel_fr", "Front Right Wheel", [0.7, 0.3, 0.7], [1.8, -1.0, 0.35]),
+        _part("wheel_rl", "Rear Left Wheel", [0.7, 0.3, 0.7], [-1.8, 1.0, 0.35]),
+        _part("wheel_rr", "Rear Right Wheel", [0.7, 0.3, 0.7], [-1.8, -1.0, 0.35]),
+    ],
+    "truck": [
+        _part("cab", "Driver Cab", [1.2, 1.8, 1.4], [1.5, 0.0, 1.1]),
+        _part("cargo_box", "Cargo Box", [2.6, 1.9, 1.6], [-0.8, 0.0, 1.2]),
+        _part("chassis", "Chassis", [4.2, 1.4, 0.3], [0.0, 0.0, 0.45]),
+        _part("wheel_fl", "Front Left Wheel", [0.6, 0.3, 0.6], [1.5, 0.85, 0.3]),
+        _part("wheel_fr", "Front Right Wheel", [0.6, 0.3, 0.6], [1.5, -0.85, 0.3]),
+        _part("wheel_ml", "Mid Left Wheel", [0.6, 0.3, 0.6], [-0.2, 0.85, 0.3]),
+        _part("wheel_mr", "Mid Right Wheel", [0.6, 0.3, 0.6], [-0.2, -0.85, 0.3]),
+        _part("wheel_rl", "Rear Left Wheel", [0.6, 0.3, 0.6], [-1.4, 0.85, 0.3]),
+        _part("wheel_rr", "Rear Right Wheel", [0.6, 0.3, 0.6], [-1.4, -0.85, 0.3]),
+    ],
+    "house": [
+        _part("walls", "Walls", [4.0, 3.0, 2.2], [0.0, 0.0, 1.1]),
+        _part("roof", "Roof", [4.4, 3.4, 0.9], [0.0, 0.0, 2.75]),
+        _part("door", "Door", [0.9, 0.1, 1.8], [0.0, 1.52, 0.9]),
+        _part("window_left", "Left Window", [0.8, 0.1, 0.8], [1.2, 1.52, 1.4]),
+        _part("window_right", "Right Window", [0.8, 0.1, 0.8], [-1.2, 1.52, 1.4]),
+        _part("chimney", "Chimney", [0.4, 0.4, 0.8], [1.2, 0.8, 3.5]),
+    ],
+    "robot": [
+        _part("torso", "Torso", [0.9, 0.5, 1.1], [0.0, 0.0, 1.5]),
+        _part("head", "Head", [0.45, 0.45, 0.4], [0.0, 0.0, 2.25]),
+        _part("visor", "Visor", [0.3, 0.06, 0.08], [0.0, 0.24, 2.3]),
+        _part("arm_left", "Left Arm", [0.22, 0.22, 0.9], [0.62, 0.0, 1.55]),
+        _part("arm_right", "Right Arm", [0.22, 0.22, 0.9], [-0.62, 0.0, 1.55]),
+        _part("leg_left", "Left Leg", [0.28, 0.28, 0.95], [0.22, 0.0, 0.5]),
+        _part("leg_right", "Right Leg", [0.28, 0.28, 0.95], [-0.22, 0.0, 0.5]),
+    ],
+    "table": [
+        _part("top", "Table Top", [1.6, 0.9, 0.08], [0.0, 0.0, 0.75]),
+        _part("leg_fl", "Front Left Leg", [0.08, 0.08, 0.72], [0.7, 0.38, 0.36]),
+        _part("leg_fr", "Front Right Leg", [0.08, 0.08, 0.72], [0.7, -0.38, 0.36]),
+        _part("leg_bl", "Back Left Leg", [0.08, 0.08, 0.72], [-0.7, 0.38, 0.36]),
+        _part("leg_br", "Back Right Leg", [0.08, 0.08, 0.72], [-0.7, -0.38, 0.36]),
+    ],
+    "chair": [
+        _part("seat", "Seat", [0.5, 0.5, 0.08], [0.0, 0.0, 0.45]),
+        _part("backrest", "Backrest", [0.5, 0.08, 0.6], [0.0, -0.21, 0.8]),
+        _part("leg_fl", "Front Left Leg", [0.06, 0.06, 0.42], [0.2, 0.2, 0.21]),
+        _part("leg_fr", "Front Right Leg", [0.06, 0.06, 0.42], [0.2, -0.2, 0.21]),
+        _part("leg_bl", "Back Left Leg", [0.06, 0.06, 0.42], [-0.2, 0.2, 0.21]),
+        _part("leg_br", "Back Right Leg", [0.06, 0.06, 0.42], [-0.2, -0.2, 0.21]),
+    ],
+    "airplane": [
+        _part("fuselage", "Fuselage", [3.2, 0.5, 0.5], [0.0, 0.0, 1.0]),
+        _part("nose", "Nose Cone", [0.4, 0.4, 0.4], [1.7, 0.0, 1.0]),
+        _part("wings", "Wings", [0.6, 4.2, 0.08], [0.2, 0.0, 1.05]),
+        _part("tail_wings", "Tail Wings", [0.4, 1.6, 0.06], [-1.4, 0.0, 1.05]),
+        _part("vertical_stabilizer", "Vertical Stabilizer", [0.5, 0.08, 0.7], [-1.4, 0.0, 1.5]),
+        _part("engine_left", "Left Engine", [0.7, 0.35, 0.35], [0.3, 1.2, 0.85]),
+        _part("engine_right", "Right Engine", [0.7, 0.35, 0.35], [0.3, -1.2, 0.85]),
+        _part("gear_left", "Left Landing Gear", [0.15, 0.15, 0.5], [0.4, 0.5, 0.4]),
+        _part("gear_right", "Right Landing Gear", [0.15, 0.15, 0.5], [0.4, -0.5, 0.4]),
+    ],
+    "animal": [
+        _part("body", "Body", [1.0, 0.45, 0.5], [0.0, 0.0, 0.65]),
+        _part("head", "Head", [0.4, 0.35, 0.35], [0.65, 0.0, 0.95]),
+        _part("ear_left", "Left Ear", [0.08, 0.12, 0.2], [0.6, 0.12, 1.2]),
+        _part("ear_right", "Right Ear", [0.08, 0.12, 0.2], [0.6, -0.12, 1.2]),
+        _part("leg_fl", "Front Left Leg", [0.12, 0.12, 0.5], [0.35, 0.15, 0.25]),
+        _part("leg_fr", "Front Right Leg", [0.12, 0.12, 0.5], [0.35, -0.15, 0.25]),
+        _part("leg_bl", "Back Left Leg", [0.12, 0.12, 0.5], [-0.35, 0.15, 0.25]),
+        _part("leg_br", "Back Right Leg", [0.12, 0.12, 0.5], [-0.35, -0.15, 0.25]),
+        _part("tail", "Tail", [0.35, 0.08, 0.08], [-0.6, 0.0, 0.85]),
+    ],
+    "tree": [
+        _part("trunk", "Trunk", [0.25, 0.25, 1.2], [0.0, 0.0, 0.6]),
+        _part("foliage_lower", "Lower Foliage", [1.6, 1.6, 0.5], [0.0, 0.0, 1.55]),
+        _part("foliage_middle", "Middle Foliage", [1.2, 1.2, 0.45], [0.0, 0.0, 2.0]),
+        _part("foliage_top", "Top Foliage", [0.8, 0.8, 0.4], [0.0, 0.0, 2.4]),
+    ],
+}
+
+
+_BLUEPRINT_KEYWORDS: Dict[str, str] = {
+    r"\b(helicopter|chopper)\b": "helicopter",
+    r"\b(bus)\b": "bus",
+    r"\b(truck|lorry)\b": "truck",
+    r"\b(house|home|building|cottage|hut)\b": "house",
+    r"\b(robot|android|droid)\b": "robot",
+    r"\b(table|desk)\b": "table",
+    r"\b(chair|stool|seat)\b": "chair",
+    r"\b(airplane|aeroplane|plane|jet)\b": "airplane",
+    r"\b(dog|cat|animal|cow|horse|lion|tiger|elephant)\b": "animal",
+    r"\b(tree|palm|pine)\b": "tree",
+    r"\b(car|sedan|suv|vehicle)\b": "car",
+}
+
+
+def _match_blueprint(prompt: str) -> Optional[str]:
+    low = (prompt or "").lower()
+    for pattern, name in _BLUEPRINT_KEYWORDS.items():
+        if re.search(pattern, low):
+            return name
+    return None
+
+
+
 def _load_experience_context(
     prompt: str,
     store: Optional[Any] = None,
@@ -790,13 +924,23 @@ def plan_3d_turn(
             shape_type = "custom"
             model_name = learned_name
             note = "Rebuilt from learned recipe"
-        elif callable(llm_complete):
-            designed = generate_parts_spec_with_llm(
-                clean_text,
-                llm_complete,
-                _recipe_vocabulary(recipes),
-            )
-            if designed is not None:
+        else:
+            designed = None
+            if callable(llm_complete):
+                designed = generate_parts_spec_with_llm(
+                    clean_text,
+                    llm_complete,
+                    _recipe_vocabulary(recipes),
+                )
+            blueprint_name = None
+            if designed is None or len(designed["parts"]) < 5:
+                blueprint_name = _match_blueprint(clean_text)
+            if blueprint_name is not None:
+                spec = {"parts": [dict(p) for p in _BUILTIN_BLUEPRINTS[blueprint_name]]}
+                shape_type = "custom"
+                model_name = f"{blueprint_name}_v1"
+                note = f"Built-in {blueprint_name} blueprint (LLM design was thin)"
+            elif designed is not None:
                 spec = {"parts": designed["parts"]}
                 shape_type = "custom"
                 model_name = designed["model_name"]
