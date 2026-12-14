@@ -450,19 +450,35 @@ def generate_parts_spec_with_llm(
         '"size": [x, y, z], "location": [x, y, z], "explode": [x, y, z]}]}\n'
         "Rules: all three arrays are [x, y, z] numbers in meters; sizes between 0.05 and 20; "
         "location is the part center; parts must touch or overlap so the assembly is connected; "
-        "use 2 to 16 parts; explode is the direction a part moves when the model explodes.\n"
-        "Start from simple recognizable proportions." + vocab_block
+        "use 4 to 16 parts; explode is the direction a part moves when the model explodes.\n"
+        "Before writing JSON, mentally list the object's real anatomy - main body, cabin or cockpit, "
+        "wheels or wings or rotors or legs, tail or arms or handles, small details - and give each "
+        "component its own part. Never design fewer than 5 parts for vehicles, animals, machines or "
+        "buildings. Start from simple recognizable proportions." + vocab_block
     )
-    try:
-        raw = llm_complete(system_prompt, f"Design this object: {prompt}")
-        cleaned = str(raw or "")
-        start, end = cleaned.find("{"), cleaned.rfind("}")
-        if start < 0 or end <= start:
+    data = None
+    parts = None
+    user_prompt = f"Design this object: {prompt}"
+    for attempt in range(2):
+        try:
+            raw = llm_complete(system_prompt, user_prompt)
+            cleaned = str(raw or "")
+            start, end = cleaned.find("{"), cleaned.rfind("}")
+            if start < 0 or end <= start:
+                raise ValueError("no JSON in model output")
+            data = json.loads(cleaned[start : end + 1])
+        except Exception:
             return None
-        data = json.loads(cleaned[start : end + 1])
-    except Exception:
-        return None
-    parts = _validate_parts_spec(data.get("parts") if isinstance(data, dict) else None)
+        parts = _validate_parts_spec(data.get("parts") if isinstance(data, dict) else None)
+        if parts and len(parts) >= 3:
+            break
+        if attempt == 0:
+            user_prompt = (
+                f"Your previous design for '{prompt}' had only {len(parts) if parts else 0} part(s). "
+                f"That is too simple. Redesign '{prompt}' as its full anatomy with at least 5 distinct, "
+                "individually named parts. "
+                f"Design this object: {prompt}"
+            )
     if not parts:
         return None
     return {
