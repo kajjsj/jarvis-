@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JARVIS AI</title>
+    <link rel="stylesheet" href="style.css">
+    <!-- Qt WebChannel API required for Python <-> JS bridge -->
+    <script type="text/javascript" src="qrc:///qtwebchannel/qwebchannel.js"></script>
+</head>
+<body class="theme-combined">
+    <div class="scene">
+        <div class="aurora a"></div>
+        <div class="aurora b"></div>
+        <div class="aurora c"></div>
+        <div class="grid"></div>
+        <div class="particle p1"></div>
+        <div class="particle p2"></div>
+        <div class="particle p3"></div>
+        <div class="particle p4"></div>
+        <div class="vignette"></div>
+    </div>
+
+    <div class="sidebar-shell">
+        <div class="sidebar-top">
+            <div class="logo">
+                <div class="bolt">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>
+                    </svg>
+                </div>
+                <span class="brand-text">JARVIS AI</span>
+            </div>
+            <div class="top-actions">
+                <button class="toggle-btn" id="searchToggleBtn" title="Search">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="11" cy="11" r="8"/>
+                        <path d="M21 21l-4.35-4.35"/>
+                    </svg>
+                </button>
+                <button class="toggle-btn" id="sidebarToggleBtn" title="Toggle Sidebar">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M3 12h18M3 6h18M3 18h18"/>
+                    </svg>
+                </button>
+            </div>
+        </div>
+
+        <div class="sidebar-body" id="sidebarBody">
+            <button class="new-chat-btn" id="newChatBtn">
+                <span class="nav-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 5v14M5 12h14"/>
+                    </svg>
+                </span>
+                <span class="btn-label">New chat</span>
+            </button>
+
+            <div class="screen-switcher">
+                <button class="screen-btn" data-screen="2">
+                    <span class="nav-icon">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                        </svg>
+                    </span>
+                    <span class="btn-label">Library</span>
+                </button>
+                <button class="screen-btn" data-screen="3">
+                    <span class="nav-icon">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+                            <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
+                            <line x1="12" y1="22.08" x2="12" y2="12"/>
+                        </svg>
+                    </span>
+                    <span class="btn-label">3D Models</span>
+                </button>
+            </div>
+
+            <div class="chat-search-panel" id="chatSearchPanel" style="display: none;">
+                <input type="text" class="chat-search-input" id="chatSearchInput" placeholder="Search chats..." />
+                <div class="chat-search-results" id="chatSearchResults"></div>
+            </div>
+
+            <div class="history-section" id="chatHistorySection">
+                <div class="history-header">
+                    <span class="history-label">All</span>
+                </div>
+                <div class="chat-history-list" id="chatHistoryList"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Externalized JS logic -->
+    <script src="script.js"></script>
+</body>
+</html>

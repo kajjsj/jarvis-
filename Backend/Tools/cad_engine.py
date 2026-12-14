@@ -1,0 +1,804 @@
+from __future__ import annotations
+import json
+import math
+import re
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from Backend.Tools.blender_bridge import make_blender_external_builder
+from Backend.Core.path_utils import normalize_win_path
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+MODELS_DIR = ROOT_DIR / "Data" / "workspace" / "models"
+_BLENDER_WORKER = Path(__file__).resolve().parent / "blender_3d_builder.py"
+_DEFAULT_EXTERNAL_BUILDER = object()
+
+
+def build_default_external_builder(
+    blender_exe: Optional[str] = None,
+    timeout_sec: int = 60,
+) -> Callable[[str, str, Path, Optional[Dict[str, Any]]], Tuple[Optional[str], Optional[str]]]:
+    """Create the default Blender-backed builder; it can gracefully fall back to trimesh."""
+    return make_blender_external_builder(
+        worker_script=_BLENDER_WORKER,
+        blender_exe=blender_exe,
+        timeout_sec=timeout_sec,
+    )
+
+
+def _extract_view_delta(prompt: str) -> Dict[str, Any]:
+    """Parse viewport/sticky-note instructions without touching 3D mesh files."""
+    low = (prompt or "").strip().lower()
+    actions: Dict[str, Any] = {}
+    
+    if any(k in low for k in ("explode", "open it up", "expand")):
+        m = re.search(r"(\d{1,3})\s*%", low)
+        if m:
+            actions["explode"] = max(0.0, min(1.0, int(m.group(1)) / 100.0))
+        else:
+            actions["explode"] = 0.65
+    elif any(k in low for k in ("assemble", "close up", "unexplode", "collapse")):
+        actions["explode"] = 0.0
+        
+    if "wireframe" in low:
+        actions["wireframe"] = not any(
+            k in low for k in ("off", "disable", "hide", "solid")
+        )
+        
+    if "label" in low:
+        if any(k in low for k in ("hide", "off", "disable")):
+            actions["labels"] = False
+        elif any(k in low for k in ("show", "on", "enable")):
+            actions["labels"] = True
+            
+    if any(k in low for k in ("pause rotation", "stop rotation", "freeze")):
+        actions["paused"] = True
+    elif any(k in low for k in ("resume rotation", "unpause", "spin")):
+        actions["paused"] = False
+        
+    for preset in ("side", "front", "top", "iso", "reset"):
+        if re.search(rf"\b{preset}(\s+view)?\b", low):
+            actions["camera"] = "iso" if preset == "reset" else preset
+            break
+            
+    focus_match = re.search(r"\bfocus(?:\s+on)?\s+(.+)", low)
+    if focus_match:
+        target = focus_match.group(1).strip(" .!?\"'")
+        if target and target not in ("it", "this", "the model"):
+            actions["focus_part"] = target
+            
+    if any(k in low for k in ("snapshot", "screenshot", "save png", "capture view")):
+        actions["snapshot"] = True
+        
+    return actions
+
+
+def _is_pure_view_command(prompt: str, actions: Dict[str, Any]) -> bool:
+    low = (prompt or " ").strip().lower()
+    build_verbs = (
+        "make ", "create ", "build ", "generate ", "design ", 
+        "model ", "upgrade ", "modify ", "load ",
+    )
+    if any(re.search(rf"\b{v}\b", low) for v in build_verbs):
+        return False
+    return bool(actions)
+
+
+def _infer_shape_type_from_text(prompt: str) -> str:
+    low = (prompt or " ").strip().lower()
+    if re.search(r"\b(car|vehicle|sedan|suv|truck)\b", low):
+        return "car"
+    if any(k in low for k in ("gear", "spur", "sprocket", "pulley", "wheel", "rotor", "fan")):
+        return "gear"
+    if any(k in low for k in ("housing", "enclosure", "casing", "box", "flange", "chamber")):
+        return "housing"
+    if any(k in low for k in ("stand", "rack", "shelf", "table", "pedestal", "tower")):
+        return "stand"
+    return "bracket"
+
+
+def slugify_name(name: str, fallback: str = "assembly_v1") -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "", (name or "").strip()).strip("_")
+    return cleaned or fallback
+
+
+def _load_experience_context(
+    prompt: str,
+    store: Optional[Any] = None,
+    session_id: str = "default",
+) -> Dict[str, Any]:
+    """Read preferences, learned 3D patterns, and recent history from store/brain if available."""
+    ctx: Dict[str, Any] = {
+        "preferred_camera": None,
+        "preferred_explode": None,
+        "preferred_shape": None,
+        "recent_3d_patterns": [],
+        "recent_prompts": [],
+    }
+    if store is None:
+        return ctx
+        
+    try:
+        if hasattr(store, "get_preference"):
+            cam = store.get_preference("cad_default_camera")
+            if isinstance(cam, str) and cam:
+                ctx["preferred_camera"] = cam
+            exp = store.get_preference("cad_default_explode")
+            if isinstance(exp, (int, float)):
+                ctx["preferred_explode"] = max(0.0, min(1.0, float(exp)))
+            shp = store.get_preference("cad_preferred_shape")
+            if isinstance(shp, str) and shp:
+                ctx["preferred_shape"] = shp
+    except Exception:
+        pass
+        
+    try:
+        if hasattr(store, "get_patterns"):
+            patterns = store.get_patterns(pattern_type="cad_3d", min_confidence=0.5)
+            if isinstance(patterns, list):
+                ctx["recent_3d_patterns"] = patterns[:5]
+                prompt_tokens = set(re.findall(r"[a-z0-9]{3,}", (prompt or "").lower()))
+                best_score = 0
+                for pat in patterns:
+                    data = pat.get("data") if isinstance(pat, dict) else {}
+                    if not isinstance(data, dict):
+                        continue
+                    p_shape = data.get("shape_type")
+                    p_tokens = set(re.findall(r"[a-z0-9]{3,}", str(data.get("sample_prompt", "")).lower()))
+                    overlap = len(prompt_tokens & p_tokens)
+                    if overlap > best_score and isinstance(p_shape, str) and p_shape:
+                        best_score = overlap
+                        ctx["preferred_shape"] = p_shape
+    except Exception:
+        pass
+        
+    try:
+        if hasattr(store, "get_recent_interactions"):
+            recent = store.get_recent_interactions(session_id=session_id, limit=6)
+            if isinstance(recent, list):
+                ctx["recent_prompts"] = [
+                    r.get("content", "")
+                    for r in recent
+                    if isinstance(r, dict) and r.get("role") == "user" and r.get("content")
+                ]
+    except Exception:
+        pass
+        
+    return ctx
+
+
+def _record_3d_experience(
+    store: Optional[Any],
+    session_id: str,
+    prompt: str,
+    payload: Dict[str, Any],
+    shape_type: str,
+    success: bool,
+) -> None:
+    """Persist learning signals into store/brain (patterns, preferences, and interaction metadata)."""
+    if store is None:
+        return
+        
+    actions = payload.get("actions") if isinstance(payload.get("actions"), dict) else {}
+    source = payload.get("source") or "Local Rules"
+    model_path = payload.get("model_path")
+    pattern_key = f"cad_3d:{shape_type}:{re.sub(r'[^a-z0-9]+', '_', (prompt or '').lower()).strip('_')[:40] or 'general'}"
+    pattern_data = {
+        "shape_type": shape_type,
+        "source": source,
+        "has_model": bool(model_path),
+        "actions": actions,
+        "success": bool(success),
+        "sample_prompt": (prompt or "")[:200],
+    }
+    
+    try:
+        if hasattr(store, "record_pattern"):
+            store.record_pattern(
+                pattern_type="cad_3d",
+                pattern_key=pattern_key,
+                data=pattern_data,
+                confidence_delta=0.1 if success else -0.1,
+            )
+    except Exception:
+        pass
+        
+    try:
+        if success and hasattr(store, "set_preference"):
+            if isinstance(actions.get("camera"), str) and actions["camera"]:
+                store.set_preference("cad_default_camera", actions["camera"])
+            if isinstance(actions.get("explode"), (int, float)) and float(actions["explode"]) > 0:
+                store.set_preference("cad_default_explode", float(actions["explode"]))
+            if model_path and shape_type:
+                store.set_preference("cad_preferred_shape", shape_type)
+    except Exception:
+        pass
+        
+    try:
+        if hasattr(store, "log_interaction"):
+            store.log_interaction(
+                session_id=session_id,
+                channel="cad_engine",
+                role="system",
+                content=f"3D turn ({shape_type}, {source}): {payload.get('note', '')}",
+                metadata={
+                    "prompt": prompt,
+                    "shape_type": shape_type,
+                    "source": source,
+                    "model_path": model_path,
+                    "actions": actions,
+                    "success": bool(success),
+                },
+            )
+    except Exception:
+        pass
+
+
+def _build_bracket_parts(trimesh_mod: Any) -> Tuple[List[Tuple[str, Any]], List[Dict[str, Any]]]:
+    base = trimesh_mod.creation.box(extents=[2.6, 0.36, 1.4])
+    base.apply_translation([0.0, 0.0, 0.0])
+    upright = trimesh_mod.creation.box(extents=[0.36, 1.5, 1.2])
+    upright.apply_translation([-1.05, 0.75, 0.0])
+    gusset = trimesh_mod.creation.box(extents=[0.75, 0.75, 0.24])
+    gusset.apply_translation([-0.68, 0.55, 0.0])
+    left_pin = trimesh_mod.creation.cylinder(radius=0.22, height=0.9, sections=24)
+    left_pin.apply_translation([0.35, 0.45, -0.35])
+    right_pin = trimesh_mod.creation.cylinder(radius=0.22, height=0.9, sections=24)
+    right_pin.apply_translation([0.35, 0.45, 0.35])
+    
+    parts = [
+        ("base_plate", base),
+        ("vertical_wall", upright),
+        ("support_rib", gusset),
+        ("left_boss", left_pin),
+        ("right_boss", right_pin),
+    ]
+    manifest_parts = [
+        {"id": "base_plate", "label": "Base Plate", "explode": [0.0, -0.45, 0.0]},
+        {"id": "vertical_wall", "label": "Vertical Wall", "explode": [-0.75, 0.35, 0.0]},
+        {"id": "support_rib", "label": "Support Rib", "explode": [-0.35, 0.35, 0.55]},
+        {"id": "left_boss", "label": "Left Boss", "explode": [0.35, 0.65, -0.75]},
+        {"id": "right_boss", "label": "Right Boss", "explode": [0.35, 0.65, 0.75]},
+    ]
+    return parts, manifest_parts
+
+
+def _build_housing_parts(trimesh_mod: Any) -> Tuple[List[Tuple[str, Any]], List[Dict[str, Any]]]:
+    flange = trimesh_mod.creation.box(extents=[2.4, 0.22, 2.0])
+    flange.apply_translation([0.0, -0.55, 0.0])
+    body = trimesh_mod.creation.box(extents=[1.8, 1.1, 1.4])
+    body.apply_translation([0.0, 0.1, 0.0])
+    lid = trimesh_mod.creation.box(extents=[1.92, 0.24, 1.52])
+    lid.apply_translation([0.0, 0.82, 0.0])
+    port = trimesh_mod.creation.cylinder(radius=0.32, height=0.7, sections=24)
+    port.apply_translation([0.0, 0.15, 0.95])
+    port.apply_transform(
+        trimesh_mod.transformations.rotation_matrix(math.radians(90.0), [1.0, 0.0, 0.0])
+    )
+    
+    parts = [
+        ("mounting_flange", flange),
+        ("main_housing", body),
+        ("top_cover", lid),
+        ("front_port", port),
+    ]
+    manifest_parts = [
+        {"id": "mounting_flange", "label": "Mounting Flange", "explode": [0.0, -0.75, 0.0]},
+        {"id": "main_housing", "label": "Main Housing", "explode": [0.0, 0.0, 0.0]},
+        {"id": "top_cover", "label": "Top Cover", "explode": [0.0, 0.95, 0.0]},
+        {"id": "front_port", "label": "Front Port", "explode": [0.0, 0.1, 0.95]},
+    ]
+    return parts, manifest_parts
+
+
+def _build_gear_parts(trimesh_mod: Any) -> Tuple[List[Tuple[str, Any]], List[Dict[str, Any]]]:
+    hub = trimesh_mod.creation.cylinder(radius=0.55, height=0.75, sections=28)
+    hub.apply_translation([0.0, 0.0, 0.0])
+    rim = trimesh_mod.creation.cylinder(radius=1.45, height=0.45, sections=32)
+    rim.apply_translation([0.0, 0.0, 0.0])
+    
+    parts: List[Tuple[str, Any]] = [
+        ("center_hub", hub),
+        ("outer_rim", rim),
+    ]
+    manifest_parts: List[Dict[str, Any]] = [
+        {"id": "center_hub", "label": "Center Hub", "explode": [0.0, 0.0, 0.85]},
+        {"id": "outer_rim", "label": "Outer Rim", "explode": [0.0, 0.0, -0.45]},
+    ]
+    
+    tooth_count = 8
+    for idx in range(tooth_count):
+        angle = (2.0 * math.pi * idx) / tooth_count
+        radius_pos = 1.55
+        tx = math.cos(angle) * radius_pos
+        tz = math.sin(angle) * radius_pos
+        tooth = trimesh_mod.creation.box(extents=[0.28, 0.42, 0.28])
+        rot = trimesh_mod.transformations.rotation_matrix(-angle, [0.0, 1.0, 0.0])
+        tooth.apply_transform(rot)
+        tooth.apply_translation([tx, 0.0, tz])
+        part_id = f"gear_tooth_{idx + 1}"
+        parts.append((part_id, tooth))
+        manifest_parts.append(
+            {
+                "id": part_id,
+                "label": f"Tooth {idx + 1}",
+                "explode": [math.cos(angle) * 0.7, 0.0, math.sin(angle) * 0.7],
+            }
+        )
+    return parts, manifest_parts
+
+
+def _build_stand_parts(trimesh_mod: Any) -> Tuple[List[Tuple[str, Any]], List[Dict[str, Any]]]:
+    foot = trimesh_mod.creation.box(extents=[2.2, 0.25, 1.8])
+    foot.apply_translation([0.0, -0.85, 0.0])
+    column = trimesh_mod.creation.cylinder(radius=0.26, height=1.5, sections=24)
+    column.apply_translation([0.0, 0.0, -0.25])
+    lower_tray = trimesh_mod.creation.box(extents=[1.7, 0.16, 1.2])
+    lower_tray.apply_translation([0.0, 0.1, 0.15])
+    upper_tray = trimesh_mod.creation.box(extents=[1.5, 0.16, 1.1])
+    upper_tray.apply_translation([0.0, 0.72, 0.15])
+    
+    parts = [
+        ("base_foot", foot),
+        ("support_column", column),
+        ("lower_shelf", lower_tray),
+        ("upper_shelf", upper_tray),
+    ]
+    manifest_parts = [
+        {"id": "base_foot", "label": "Base Foot", "explode": [0.0, -0.8, 0.0]},
+        {"id": "support_column", "label": "Support Column", "explode": [0.0, 0.0, -0.85]},
+        {"id": "lower_shelf", "label": "Lower Shelf", "explode": [0.0, 0.25, 0.75]},
+        {"id": "upper_shelf", "label": "Upper Shelf", "explode": [0.0, 0.85, 0.75]},
+    ]
+    return parts, manifest_parts
+
+
+def _build_car_parts(
+    trimesh_mod: Any,
+    spec: Optional[Dict[str, Any]] = None,
+) -> Tuple[List[Tuple[str, Any]], List[Dict[str, Any]]]:
+    """Build a simple car assembly for local fallback prompts."""
+    cfg = spec or {}
+    length = float(cfg.get("length", 3.6))
+    width = float(cfg.get("width", 1.7))
+    cabin_height = float(cfg.get("cabin_height", 0.65))
+    wheel_radius = float(cfg.get("wheel_radius", 0.36))
+    wheel_width = float(cfg.get("wheel_width", 0.24))
+    
+    chassis = trimesh_mod.creation.box(extents=[length, width, 0.38])
+    chassis.apply_translation([0.0, 0.0, wheel_radius + 0.15])
+    cabin = trimesh_mod.creation.box(extents=[length * 0.52, width * 0.84, cabin_height])
+    cabin.apply_translation([-length * 0.06, 0.0, wheel_radius + 0.34 + cabin_height * 0.5])
+    
+    parts: List[Tuple[str, Any]] = [("chassis_base", chassis), ("cabin_shell", cabin)]
+    manifest_parts: List[Dict[str, Any]] = [
+        {"id": "chassis_base", "label": "Chassis", "explode": [0.0, 0.0, 0.0]},
+        {"id": "cabin_shell", "label": "Cabin", "explode": [0.0, 0.0, 0.85]},
+    ]
+    
+    x_axle, y_wheel = length * 0.30, width * 0.5 + wheel_width * 0.45
+    for part_id, label, x, y, side in (
+        ("wheel_fl", "Front Left Wheel", x_axle, y_wheel, 1),
+        ("wheel_fr", "Front Right Wheel", x_axle, -y_wheel, -1),
+        ("wheel_rl", "Rear Left Wheel", -x_axle, y_wheel, 1),
+        ("wheel_rr", "Rear Right Wheel", -x_axle, -y_wheel, -1),
+    ):
+        wheel = trimesh_mod.creation.cylinder(radius=wheel_radius, height=wheel_width, sections=24)
+        wheel.apply_transform(
+            trimesh_mod.transformations.rotation_matrix(math.radians(90.0), [1.0, 0.0, 0.0])
+        )
+        wheel.apply_translation([x, y, wheel_radius])
+        parts.append((part_id, wheel))
+        manifest_parts.append(
+            {"id": part_id, "label": label, "explode": [0.0, side * 0.65, 0.0]}
+        )
+    return parts, manifest_parts
+
+
+
+def _clamp_triple(value: Any, default: Tuple[float, float, float], lo: float, hi: float) -> List[float]:
+    if not isinstance(value, (list, tuple)) or len(value) < 3:
+        return [float(default[0]), float(default[1]), float(default[2])]
+    try:
+        return [max(lo, min(hi, float(v))) for v in list(value)[:3]]
+    except (TypeError, ValueError):
+        return [float(default[0]), float(default[1]), float(default[2])]
+
+
+def _validate_parts_spec(raw: Any, max_parts: int = 24) -> Optional[List[Dict[str, Any]]]:
+    """Sanitizes an LLM-designed or learned parts list into safe geometry specs."""
+    if not isinstance(raw, list) or not raw:
+        return None
+    parts: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw[:max_parts]):
+        if not isinstance(item, dict):
+            continue
+        part_id = (
+            re.sub(r"[^a-zA-Z0-9_]+", "_", str(item.get("id") or item.get("name") or f"part_{idx + 1}")).strip("_")
+            or f"part_{idx + 1}"
+        )
+        parts.append(
+            {
+                "id": part_id,
+                "label": str(item.get("label") or part_id)[:60],
+                "size": [max(0.05, min(20.0, s)) for s in _clamp_triple(item.get("size"), (1.0, 1.0, 1.0), -50.0, 50.0)],
+                "location": _clamp_triple(item.get("location"), (0.0, 0.0, 0.0), -50.0, 50.0),
+                "explode": _clamp_triple(item.get("explode"), (0.0, 0.0, 0.4), -50.0, 50.0),
+            }
+        )
+    return parts or None
+
+
+def generate_parts_spec_with_llm(
+    prompt: str,
+    llm_complete: Optional[Callable[[str, str], str]],
+    learned_vocabulary: Optional[List[Tuple[str, List[str]]]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Asks the LLM to design an arbitrary object as an assembly of primitive parts."""
+    if not callable(llm_complete) or not (prompt or "").strip():
+        return None
+    vocab_block = ""
+    if learned_vocabulary:
+        lines = "\n".join(f"- {name}: {', '.join(labels[:8])}" for name, labels in learned_vocabulary[:15])
+        vocab_block = (
+            "\nThe user has previously taught you these objects (known vocabulary). "
+            f"Reuse or recombine their part ideas where it makes sense:\n{lines}\n"
+        )
+    system_prompt = (
+        "You are a 3D CAD designer. Design the requested object as an assembly of simple box-like parts.\n"
+        "Respond with ONLY JSON (no markdown) matching exactly:\n"
+        '{"model_name": "snake_case_name_v1", "parts": [{"id": "unique_id", "label": "Human Label", '
+        '"size": [x, y, z], "location": [x, y, z], "explode": [x, y, z]}]}\n'
+        "Rules: all three arrays are [x, y, z] numbers in meters; sizes between 0.05 and 20; "
+        "location is the part center; parts must touch or overlap so the assembly is connected; "
+        "use 2 to 16 parts; explode is the direction a part moves when the model explodes.\n"
+        "Start from simple recognizable proportions." + vocab_block
+    )
+    try:
+        raw = llm_complete(system_prompt, f"Design this object: {prompt}")
+        cleaned = str(raw or "")
+        start, end = cleaned.find("{"), cleaned.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        data = json.loads(cleaned[start : end + 1])
+    except Exception:
+        return None
+    parts = _validate_parts_spec(data.get("parts") if isinstance(data, dict) else None)
+    if not parts:
+        return None
+    return {
+        "model_name": slugify_name(str(data.get("model_name") or ""), fallback="custom_v1"),
+        "parts": parts,
+    }
+
+
+def _load_learned_recipes(store: Any) -> List[Tuple[str, List[Dict[str, Any]], str]]:
+    """Loads previously built part recipes from the pattern store (learned vocabulary)."""
+    if store is None or not hasattr(store, "get_patterns"):
+        return []
+    try:
+        patterns = store.get_patterns(pattern_type="cad_recipe", min_confidence=0.5)
+    except Exception:
+        return []
+    recipes: List[Tuple[str, List[Dict[str, Any]], str]] = []
+    if isinstance(patterns, list):
+        for pat in patterns:
+            data = pat.get("data") if isinstance(pat, dict) else {}
+            if not isinstance(data, dict):
+                continue
+            recipe_parts = data.get("parts")
+            if isinstance(recipe_parts, list) and recipe_parts:
+                recipes.append(
+                    (
+                        str(data.get("model_name") or pat.get("pattern_key") or "recipe"),
+                        recipe_parts,
+                        str(data.get("sample_prompt") or ""),
+                    )
+                )
+    return recipes
+
+
+def _recipe_vocabulary(recipes: List[Tuple[str, List[Dict[str, Any]], str]]) -> List[Tuple[str, List[str]]]:
+    vocabulary: List[Tuple[str, List[str]]] = []
+    for name, recipe_parts, _prompt in recipes:
+        labels = [str(p.get("label") or p.get("id") or "") for p in recipe_parts if isinstance(p, dict)]
+        vocabulary.append((name, [label for label in labels if label]))
+    return vocabulary
+
+
+def _find_matching_recipe(
+    prompt: str,
+    recipes: List[Tuple[str, List[Dict[str, Any]], str]],
+) -> Optional[Tuple[str, List[Dict[str, Any]]]]:
+    """Returns (model_name, parts) of the learned recipe most similar to the prompt, if any."""
+    prompt_tokens = set(re.findall(r"[a-z0-9]{3,}", (prompt or "").lower()))
+    if not prompt_tokens:
+        return None
+    best: Optional[Tuple[str, List[Dict[str, Any]]]] = None
+    best_score = 0.0
+    for name, recipe_parts, sample_prompt in recipes:
+        sample_tokens = set(re.findall(r"[a-z0-9]{3,}", (sample_prompt or "").lower()))
+        if not sample_tokens:
+            continue
+        score = len(prompt_tokens & sample_tokens) / max(1, min(len(prompt_tokens), len(sample_tokens)))
+        if score > best_score:
+            best, best_score = (name, recipe_parts), score
+    return best if best_score >= 0.5 else None
+
+
+def _build_spec_parts(
+    trimesh_mod: Any,
+    spec: Optional[Dict[str, Any]],
+) -> Tuple[List[Tuple[str, Any]], List[Dict[str, Any]]]:
+    """Builds an assembly from an explicit parts spec (LLM-designed or learned)."""
+    validated = _validate_parts_spec(spec.get("parts") if isinstance(spec, dict) else None)
+    if not validated:
+        validated = [
+            {
+                "id": "base_body",
+                "label": "Base Body",
+                "size": [2.0, 1.0, 0.4],
+                "location": [0.0, 0.0, 0.2],
+                "explode": [0.0, 0.0, 0.0],
+            }
+        ]
+    parts: List[Tuple[str, Any]] = []
+    manifest_parts: List[Dict[str, Any]] = []
+    for part in validated:
+        mesh = trimesh_mod.creation.box(extents=part["size"])
+        mesh.apply_translation(part["location"])
+        parts.append((part["id"], mesh))
+        manifest_parts.append({"id": part["id"], "label": part["label"], "explode": part["explode"]})
+    return parts, manifest_parts
+
+
+SHAPE_BUILDERS = {
+    "bracket": _build_bracket_parts,
+    "housing": _build_housing_parts,
+    "gear": _build_gear_parts,
+    "stand": _build_stand_parts,
+    "car": _build_car_parts,
+    "custom": _build_spec_parts,
+}
+
+
+def _generate_procedural_mesh(
+    shape_type: str,
+    name_prefix: str,
+    models_dir: Path,
+    external_builder: Optional[Callable[..., Tuple[Optional[str], Optional[str]]]] = None,
+    spec: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Generate a multi-part mesh + sidecar manifest into `models_dir`.
+    Supports an optional `external_builder` hook before local `trimesh` multi-part builders.
+    """
+    models_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = slugify_name(name_prefix, fallback=f"{shape_type or 'assembly'}_v1")
+    
+    if callable(external_builder):
+        try:
+            try:
+                ext_model, ext_manifest = external_builder(shape_type, safe_name, models_dir, spec)
+            except TypeError:
+                ext_model, ext_manifest = external_builder(shape_type, safe_name, models_dir)
+            if ext_model:
+                return str(ext_model), str(ext_manifest) if ext_manifest else None
+        except Exception:
+            pass
+            
+    try:
+        import trimesh  # type: ignore
+    except ImportError:
+        return None, None
+        
+    builder_fn = SHAPE_BUILDERS.get(shape_type, _build_bracket_parts)
+    if shape_type in ("car", "custom"):
+        parts, manifest_parts = builder_fn(trimesh, spec)
+    else:
+        parts, manifest_parts = builder_fn(trimesh)
+        
+    scene = trimesh.Scene()
+    for part_id, mesh in parts:
+        scene.add_geometry(mesh, node_name=part_id, geom_name=part_id)
+        
+    out_glb = models_dir / f"{safe_name}.glb"
+    out_manifest = models_dir / f"{safe_name}.json"
+    scene.export(file_obj=str(out_glb), file_type="glb")
+    
+    manifest = {
+        "name": safe_name,
+        "kind": shape_type,
+        "parts": manifest_parts,
+    }
+    out_manifest.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return str(out_glb), str(out_manifest)
+
+
+def _accept_groq_plan(raw: Any, fallback_text: str) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    if "ok" in raw and raw.get("ok") is not True:
+        return None
+    shape_type = raw.get("shape_type")
+    actions = raw.get("actions") if isinstance(raw.get("actions"), dict) else {}
+    if not shape_type and not actions:
+        return None
+    resolved_shape = str(shape_type or _infer_shape_type_from_text(fallback_text))
+    model_name = str(raw.get("model_name") or f"{resolved_shape}_v1")
+    spec = raw.get("spec") if isinstance(raw.get("spec"), dict) else None
+    return {
+        "shape_type": resolved_shape,
+        "model_name": model_name,
+        "spec": spec,
+        "actions": dict(actions),
+        "note": raw.get("note"),
+    }
+
+
+def _build_artifact_for_turn(
+    shape_type: str,
+    model_name: str,
+    spec: Optional[Dict[str, Any]],
+    external_builder: Any = _DEFAULT_EXTERNAL_BUILDER,
+    session_id: Optional[str] = None,
+    store: Any = None,
+    prompt: str = "",
+) -> Dict[str, Any]:
+    if external_builder is _DEFAULT_EXTERNAL_BUILDER:
+        external_builder = build_default_external_builder()
+    model_path, manifest_path = _generate_procedural_mesh(
+        shape_type=shape_type,
+        name_prefix=model_name,
+        models_dir=MODELS_DIR,
+        external_builder=external_builder,
+        spec=spec,
+    )
+    model_path = normalize_win_path(model_path) if model_path else None
+    manifest_path = normalize_win_path(manifest_path) if manifest_path else None
+    success = bool(model_path)
+    payload = {
+        "model_path": model_path,
+        "manifest_path": manifest_path,
+        "actions": {},
+        "source": "Local Rules",
+        "note": f"Prepared {model_name}" if success else f"Could not build {model_name}",
+    }
+    if success and isinstance(spec, dict) and isinstance(spec.get("parts"), list) and spec.get("parts"):
+        try:
+            if store is not None and hasattr(store, "record_pattern"):
+                store.record_pattern(
+                    pattern_type="cad_recipe",
+                    pattern_key=f"cad_recipe:{model_name}",
+                    data={
+                        "model_name": model_name,
+                        "shape_type": shape_type,
+                        "parts": spec.get("parts"),
+                        "sample_prompt": (prompt or "")[:200],
+                    },
+                    confidence_delta=0.2,
+                )
+        except Exception:
+            pass
+    _record_3d_experience(
+        store=store,
+        session_id=session_id or "default",
+        prompt=prompt,
+        payload=payload,
+        shape_type=shape_type,
+        success=success,
+    )
+    return payload
+
+
+def plan_3d_turn(
+    text: str,
+    *,
+    groq_planner: Optional[Callable[[str], Any]] = None,
+    external_builder: Any = _DEFAULT_EXTERNAL_BUILDER,
+    session_id: Optional[str] = None,
+    store: Any = None,
+    llm_complete: Optional[Callable[[str, str], str]] = None,
+) -> Dict[str, Any]:
+    """
+    Returns a Toy + Sticky Note payload connected to optional experience/brain memory:
+    {
+        "model_path": str | None,
+        "manifest_path": str | None,
+        "actions": dict,
+        "source": "Direct" | "Groq" | "Local Rules",
+        "note": str
+    }
+    """
+    clean_text = (text or "").strip()
+    
+    # 1. Pure viewport/sticky-note command -> Direct (no mesh rebuild)
+    actions = _extract_view_delta(clean_text)
+    if _is_pure_view_command(clean_text, actions):
+        payload = {
+            "model_path": None,
+            "manifest_path": None,
+            "actions": actions,
+            "source": "Direct",
+            "note": "Applied viewport sticky note",
+        }
+        _record_3d_experience(
+            store=store,
+            session_id=session_id or "default",
+            prompt=clean_text,
+            payload=payload,
+            shape_type="view_delta",
+            success=True,
+        )
+        return payload
+
+
+    planned: Optional[Dict[str, Any]] = None
+
+    # 2. Groq plan first
+    if callable(groq_planner) and clean_text:
+        try:
+            planned = _accept_groq_plan(groq_planner(clean_text), clean_text)
+        except Exception:
+            planned = None
+
+    if planned is not None:
+        result = _build_artifact_for_turn(
+            shape_type=planned["shape_type"],
+            model_name=planned["model_name"],
+            spec=planned["spec"],
+            external_builder=external_builder,
+            session_id=session_id,
+            store=store,
+            prompt=clean_text,
+        )
+        merged_actions = dict(result.get("actions") or {})
+        merged_actions.update(planned["actions"])
+        result["actions"] = merged_actions
+        result["source"] = "Groq"
+        if planned.get("note"):
+            result["note"] = planned["note"]
+        return result
+
+    # 3. Learned recipes first (recall), then LLM part-design, then fixed builders
+    recipes = _load_learned_recipes(store)
+    shape_type = _infer_shape_type_from_text(clean_text)
+    spec: Optional[Dict[str, Any]] = None
+    model_name = f"{shape_type}_v1"
+    note = f"Fallback local build ({shape_type})"
+
+    if shape_type == "bracket":
+        learned = _find_matching_recipe(clean_text, recipes)
+        if learned is not None:
+            learned_name, learned_parts = learned
+            spec = {"parts": learned_parts}
+            shape_type = "custom"
+            model_name = learned_name
+            note = "Rebuilt from learned recipe"
+        elif callable(llm_complete):
+            designed = generate_parts_spec_with_llm(
+                clean_text,
+                llm_complete,
+                _recipe_vocabulary(recipes),
+            )
+            if designed is not None:
+                spec = {"parts": designed["parts"]}
+                shape_type = "custom"
+                model_name = designed["model_name"]
+                note = "LLM-designed multi-part model"
+
+    result = _build_artifact_for_turn(
+        shape_type=shape_type,
+        model_name=model_name,
+        spec=spec,
+        external_builder=external_builder,
+        session_id=session_id,
+        store=store,
+        prompt=clean_text,
+    )
+    result.setdefault("actions", {})
+    result["source"] = "Local Rules"
+    if shape_type == "custom":
+        result["note"] = note
+    else:
+        result.setdefault("note", note)
+    return result
