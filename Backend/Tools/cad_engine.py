@@ -101,14 +101,14 @@ def slugify_name(name: str, fallback: str = "assembly_v1") -> str:
     return cleaned or fallback
 
 
-def _part(pid: str, label: str, size, location, explode=(0.0, 0.0, 0.4)) -> Dict[str, Any]:
-    return {"id": pid, "label": label, "size": list(size), "location": list(location), "explode": list(explode)}
+def _part(pid: str, label: str, size, location, explode=(0.0, 0.0, 0.4), kind: str = "box", is_container: bool = False) -> Dict[str, Any]:
+    return {"id": pid, "label": label, "kind": kind, "is_container": is_container, "size": list(size), "location": list(location), "explode": list(explode)}
 
 
 _BUILTIN_BLUEPRINTS: Dict[str, List[Dict[str, Any]]] = {
     "helicopter": [
         _part("fuselage", "Fuselage", [1.6, 0.7, 0.6], [0.0, 0.0, 0.8]),
-        _part("cockpit", "Cockpit", [0.5, 0.6, 0.45], [0.85, 0.0, 0.85]),
+        _part("cockpit", "Cockpit", [0.5, 0.6, 0.45], [0.85, 0.0, 0.85], is_container=True),
         _part("tail_boom", "Tail Boom", [1.4, 0.18, 0.18], [-1.4, 0.0, 0.95]),
         _part("tail_fin", "Tail Fin", [0.12, 0.5, 0.45], [-2.05, 0.0, 1.25]),
         _part("tail_rotor", "Tail Rotor", [0.06, 0.9, 0.08], [-2.1, 0.35, 1.25]),
@@ -130,8 +130,8 @@ _BUILTIN_BLUEPRINTS: Dict[str, List[Dict[str, Any]]] = {
     "bus": [
         _part("body", "Bus Body", [5.0, 2.0, 1.9], [0.0, 0.0, 1.35]),
         _part("roof", "Roof", [5.0, 2.0, 0.12], [0.0, 0.0, 2.36]),
-        _part("window_strip", "Window Strip", [4.6, 2.05, 0.6], [0.0, 0.0, 1.9]),
-        _part("door", "Door", [0.9, 0.08, 1.5], [1.8, 1.02, 1.1]),
+        _part("window_strip", "Window Strip", [4.6, 2.05, 0.6], [0.0, 0.0, 1.9], is_container=True),
+        _part("door", "Door", [0.9, 0.08, 1.5], [1.8, 1.02, 1.1], is_container=True),
         _part("wheel_fl", "Front Left Wheel", [0.7, 0.3, 0.7], [1.8, 1.0, 0.35]),
         _part("wheel_fr", "Front Right Wheel", [0.7, 0.3, 0.7], [1.8, -1.0, 0.35]),
         _part("wheel_rl", "Rear Left Wheel", [0.7, 0.3, 0.7], [-1.8, 1.0, 0.35]),
@@ -151,15 +151,15 @@ _BUILTIN_BLUEPRINTS: Dict[str, List[Dict[str, Any]]] = {
     "house": [
         _part("walls", "Walls", [4.0, 3.0, 2.2], [0.0, 0.0, 1.1]),
         _part("roof", "Roof", [4.4, 3.4, 0.9], [0.0, 0.0, 2.75]),
-        _part("door", "Door", [0.9, 0.1, 1.8], [0.0, 1.52, 0.9]),
-        _part("window_left", "Left Window", [0.8, 0.1, 0.8], [1.2, 1.52, 1.4]),
-        _part("window_right", "Right Window", [0.8, 0.1, 0.8], [-1.2, 1.52, 1.4]),
+        _part("door", "Door", [0.9, 0.1, 1.8], [0.0, 1.52, 0.9], is_container=True),
+        _part("window_left", "Left Window", [0.8, 0.1, 0.8], [1.2, 1.52, 1.4], is_container=True),
+        _part("window_right", "Right Window", [0.8, 0.1, 0.8], [-1.2, 1.52, 1.4], is_container=True),
         _part("chimney", "Chimney", [0.4, 0.4, 0.8], [1.2, 0.8, 3.5]),
     ],
     "robot": [
         _part("torso", "Torso", [0.9, 0.5, 1.1], [0.0, 0.0, 1.5]),
         _part("head", "Head", [0.45, 0.45, 0.4], [0.0, 0.0, 2.25]),
-        _part("visor", "Visor", [0.3, 0.06, 0.08], [0.0, 0.24, 2.3]),
+        _part("visor", "Visor", [0.3, 0.06, 0.08], [0.0, 0.24, 2.3], is_container=True),
         _part("arm_left", "Left Arm", [0.22, 0.22, 0.9], [0.62, 0.0, 1.55]),
         _part("arm_right", "Right Arm", [0.22, 0.22, 0.9], [-0.62, 0.0, 1.55]),
         _part("leg_left", "Left Leg", [0.28, 0.28, 0.95], [0.22, 0.0, 0.5]),
@@ -538,25 +538,49 @@ def _clamp_triple(value: Any, default: Tuple[float, float, float], lo: float, hi
         return [float(default[0]), float(default[1]), float(default[2])]
 
 
-def _validate_parts_spec(raw: Any, max_parts: int = 24) -> Optional[List[Dict[str, Any]]]:
+MAX_PART_BUDGET = 10
+GRID_STEP = 0.05
+KNOWN_PART_KINDS = {"box", "cylinder", "sphere", "wedge", "panel", "hub", "mount"}
+
+
+def _snap(value: float, step: float = GRID_STEP) -> float:
+    return round(round(value / step) * step, 10)
+
+
+def _snap_triple(values: List[float]) -> List[float]:
+    return [_snap(v) for v in values]
+
+
+def _validate_parts_spec(raw: Any, max_parts: int = MAX_PART_BUDGET) -> Optional[List[Dict[str, Any]]]:
     """Sanitizes an LLM-designed or learned parts list into safe geometry specs."""
     if not isinstance(raw, list) or not raw:
         return None
     parts: List[Dict[str, Any]] = []
-    for idx, item in enumerate(raw[:max_parts]):
+    seen_ids: set = set()
+    for idx, item in enumerate(raw[: max_parts * 2]):
         if not isinstance(item, dict):
             continue
+        if len(parts) >= max_parts:
+            break
         part_id = (
             re.sub(r"[^a-zA-Z0-9_]+", "_", str(item.get("id") or item.get("name") or f"part_{idx + 1}")).strip("_")
             or f"part_{idx + 1}"
         )
+        while part_id in seen_ids:
+            part_id = f"{part_id}_alt{len(parts)}"
+        seen_ids.add(part_id)
+        kind = str(item.get("kind") or "box").strip().lower()
+        if kind not in KNOWN_PART_KINDS:
+            kind = "box"
         parts.append(
             {
                 "id": part_id,
                 "label": str(item.get("label") or part_id)[:60],
-                "size": [max(0.05, min(20.0, s)) for s in _clamp_triple(item.get("size"), (1.0, 1.0, 1.0), -50.0, 50.0)],
-                "location": _clamp_triple(item.get("location"), (0.0, 0.0, 0.0), -50.0, 50.0),
-                "explode": _clamp_triple(item.get("explode"), (0.0, 0.0, 0.4), -50.0, 50.0),
+                "kind": kind,
+                "is_container": bool(item.get("is_container", False)),
+                "size": [_snap(max(0.05, min(20.0, s))) for s in _clamp_triple(item.get("size"), (1.0, 1.0, 1.0), -50.0, 50.0)],
+                "location": _snap_triple(_clamp_triple(item.get("location"), (0.0, 0.0, 0.0), -50.0, 50.0)),
+                "explode": _snap_triple(_clamp_triple(item.get("explode"), (0.0, 0.0, 0.4), -50.0, 50.0)),
             }
         )
     return parts or None
@@ -584,7 +608,7 @@ def generate_parts_spec_with_llm(
         '"size": [x, y, z], "location": [x, y, z], "explode": [x, y, z]}]}\n'
         "Rules: all three arrays are [x, y, z] numbers in meters; sizes between 0.05 and 20; "
         "location is the part center; parts must touch or overlap so the assembly is connected; "
-        "use 4 to 16 parts; explode is the direction a part moves when the model explodes.\n"
+        "use 5 to 10 parts; explode is the direction a part moves when the model explodes.\n"
         "Before writing JSON, mentally list the object's real anatomy - main body, cabin or cockpit, "
         "wheels or wings or rotors or legs, tail or arms or handles, small details - and give each "
         "component its own part. Never design fewer than 5 parts for vehicles, animals, machines or "
@@ -697,7 +721,15 @@ def _build_spec_parts(
         mesh = trimesh_mod.creation.box(extents=part["size"])
         mesh.apply_translation(part["location"])
         parts.append((part["id"], mesh))
-        manifest_parts.append({"id": part["id"], "label": part["label"], "explode": part["explode"]})
+        manifest_parts.append(
+            {
+                "id": part["id"],
+                "label": part["label"],
+                "kind": part.get("kind", "box"),
+                "is_container": bool(part.get("is_container", False)),
+                "explode": part["explode"],
+            }
+        )
     return parts, manifest_parts
 
 

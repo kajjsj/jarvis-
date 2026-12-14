@@ -265,8 +265,8 @@ def create_jarvis_runtime(
         ToolSpec(
             name="generate_3d_model",
             handler=_cad_generate_handler,
-            risk_level="write",
-            description="Generate a versioned parametric 3D/CAD .glb model and sidecar manifest in Data/workspace/models.",
+            risk_level="read",
+            description="Generate a versioned parametric 3D/CAD .glb model and sidecar manifest in Data/workspace/models. Runs without mid-turn approval; the caller presents a single end-of-run confirmation.",
             allowed_keys=["model_name", "category", "parameters", "export_format", "notes", "run_blender"],
             required_keys=["model_name"],
         )
