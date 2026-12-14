@@ -20,6 +20,10 @@ from Backend.Tools.cad_schema_math import (
     compute_recipe_quality_score,
     evaluate_collisions,
 )
+try:
+    from Backend.Tools import cad_kernel as _cad_kernel
+except Exception:
+    _cad_kernel = None
 
 
 def _rotation_matrix_x(angle_rad: float) -> np.ndarray:
@@ -142,7 +146,10 @@ def _build_wheel_hub_mesh(part: PartSpec) -> trimesh.Trimesh:
     )
     hub.apply_transform(_rotation_matrix_x(math.pi * 0.5))
 
-    combined = trimesh.util.concatenate([tire, hub])
+    try:
+        combined = trimesh.boolean.union([tire, hub], engine="manifold")
+    except Exception:
+        combined = trimesh.util.concatenate([tire, hub])
     combined.apply_translation(part.position)
     return combined
 
@@ -316,6 +323,104 @@ def _build_revolve_mesh(part: PartSpec) -> trimesh.Trimesh:
     return mesh
 
 
+def _superellipse_ring(width: float, height: float, corner: float, segments: int) -> List[Tuple[float, float]]:
+    """Return a closed superellipse cross-section in the ring plane (u, v)."""
+    segments = max(8, min(96, int(segments)))
+    corner = max(0.0, min(1.0, float(corner)))
+    exponent = 2.0 if corner <= 0.0 else 2.0 + 10.0 * corner
+    pts: List[Tuple[float, float]] = []
+    for i in range(segments):
+        ang = 2.0 * math.pi * i / segments
+        c = math.cos(ang)
+        s = math.sin(ang)
+        u = math.copysign(abs(c) ** (2.0 / exponent), c) * width
+        v = math.copysign(abs(s) ** (2.0 / exponent), s) * height
+        pts.append((u, v))
+    return pts
+
+def _loft_sections(part: PartSpec) -> List[Tuple[float, float, float, float]]:
+    """Parse params.sections into sorted (t, width_frac, height_frac, corner_frac) stations."""
+    raw = part.params.get("sections")
+    stations: List[Tuple[float, float, float, float]] = []
+    if isinstance(raw, (list, tuple)) and len(raw) >= 2:
+        for entry in raw[:32]:
+            if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+                t = max(0.0, min(1.0, float(entry[0])))
+                wf = max(0.01, min(1.0, float(entry[1])))
+                hf = max(0.01, min(1.0, float(entry[2]))) if len(entry) > 2 else wf
+                cf = max(0.0, min(1.0, float(entry[3]))) if len(entry) > 3 else 0.35
+                stations.append((t, wf, hf, cf))
+        stations.sort(key=lambda e: e[0])
+        if stations[0][0] > 0.0:
+            stations.insert(0, (0.0, stations[0][1], stations[0][2], stations[0][3]))
+        if stations[-1][0] < 1.0:
+            stations.append((1.0, stations[-1][1], stations[-1][2], stations[-1][3]))
+    else:
+        stations = [
+            (0.0, 0.12, 0.2, 0.6),
+            (0.1, 0.6, 0.7, 0.4),
+            (0.45, 1.0, 1.0, 0.35),
+            (0.8, 0.85, 0.9, 0.35),
+            (1.0, 0.3, 0.45, 0.5),
+        ]
+    return stations
+
+def _build_loft_mesh(part: PartSpec) -> trimesh.Trimesh:
+    """
+    Skin a smooth lofted body between superellipse cross-sections (Z-Up).
+    params.axis: 'x' (default), 'y', or 'z'; the ring plane is perpendicular to the axis.
+    params.sections: [[t_frac, width_frac, height_frac, corner_frac], ...] fractions in [0, 1].
+    params.segments: ring resolution (default 24).
+    """
+    sx, sy, sz = part.size
+    axis = str(part.params.get("axis", "x")).strip().lower()
+    segments = int(part.params.get("segments", 24))
+    rot, _perm = _axis_rotation(axis)
+    if axis == "x":
+        length, w_full, h_full = max(0.05, sx), max(0.05, sy), max(0.05, sz)
+    elif axis == "y":
+        length, w_full, h_full = max(0.05, sy), max(0.05, sz), max(0.05, sx)
+    else:
+        axis = "z"
+        length, w_full, h_full = max(0.05, sz), max(0.05, sx), max(0.05, sy)
+    stations = _loft_sections(part)
+    rings = [
+        _superellipse_ring(w_full * 0.5 * wf, h_full * 0.5 * hf, cf, segments)
+        for _t, wf, hf, cf in stations
+    ]
+    verts: List[Tuple[float, float, float]] = []
+    faces: List[Tuple[int, int, int]] = []
+    ring_len = len(rings[0])
+    base = length * -0.5
+    for idx, (t, _wf, _hf, _cf) in enumerate(stations):
+        zt = base + t * length
+        for (u, v) in rings[idx]:
+            verts.append((u, v, zt))
+    for i in range(len(stations) - 1):
+        row_a = i * ring_len
+        row_b = (i + 1) * ring_len
+        for k in range(ring_len):
+            k2 = (k + 1) % ring_len
+            a, b = row_a + k, row_a + k2
+            c, d = row_b + k2, row_b + k
+            faces.append((a, b, c))
+            faces.append((a, c, d))
+    start_center = len(verts)
+    verts.append((0.0, 0.0, base + stations[0][0] * length))
+    end_center = len(verts)
+    verts.append((0.0, 0.0, base + stations[-1][0] * length))
+    for k in range(ring_len):
+        k2 = (k + 1) % ring_len
+        faces.append((start_center, 0 + k2, 0 + k))
+        faces.append((end_center, (len(stations) - 1) * ring_len + k, (len(stations) - 1) * ring_len + k2))
+    mesh = trimesh.Trimesh(vertices=np.array(verts), faces=np.array(faces), process=True)
+    if mesh.volume < 0:
+        mesh.invert()
+    if rot is not None:
+        mesh.apply_transform(rot)
+    mesh.apply_translation(part.position)
+    return mesh
+
 def _build_wing_mesh(part: PartSpec) -> trimesh.Trimesh:
     """
     Tapered, swept, dihedral wing built as an 8-vertex prism in Z-Up space.
@@ -405,6 +510,7 @@ COMPOUND_BUILDERS: Dict[str, Callable[[PartSpec], trimesh.Trimesh]] = {
     "cone": _build_cone_mesh,
     "revolve": _build_revolve_mesh,
     "lathe": _build_revolve_mesh,
+    "loft": _build_loft_mesh,
     "wing": _build_wing_mesh,
 }
 
@@ -412,6 +518,10 @@ COMPOUND_BUILDERS: Dict[str, Callable[[PartSpec], trimesh.Trimesh]] = {
 def build_part_mesh(part: PartSpec) -> trimesh.Trimesh:
     """Build a trimesh geometry for a valid PartSpec, falling back to a box for unknown kinds."""
     kind_key = (part.kind or "").strip().lower()
+    if _cad_kernel is not None and kind_key in _cad_kernel.KERNEL_KINDS:
+        kernel_mesh = _cad_kernel.build_kernel_mesh(part)
+        if kernel_mesh is not None:
+            return kernel_mesh
     builder = COMPOUND_BUILDERS.get(kind_key)
     if builder is not None:
         return builder(part)

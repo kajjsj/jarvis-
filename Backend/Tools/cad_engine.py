@@ -139,8 +139,9 @@ _BUILTIN_BLUEPRINTS: Dict[str, List[Dict[str, Any]]] = {
         _part("skid_right", "Right Skid", [1.6, 0.12, 0.08], [0.2, -0.40, 0.47]),
     ],
     "jet": [
-        _part("fuselage", "Fuselage", [4.2, 1.0, 1.0], [0.0, 0.0, 1.3], kind="revolve", axis="x",
-              profile=[[0.0, 0.0], [0.3, 0.06], [0.62, 0.18], [0.85, 0.35], [1.0, 0.55], [0.95, 0.78], [0.6, 0.93], [0.0, 1.0]]),
+        _part("fuselage", "Fuselage", [4.2, 1.0, 1.0], [0.0, 0.0, 1.3], kind="loft", axis="x", segments=32,
+              sections=[[0.0, 0.10, 0.18, 0.75], [0.07, 0.5, 0.62, 0.5], [0.25, 0.88, 1.0, 0.4],
+                        [0.55, 1.0, 0.98, 0.35], [0.82, 0.78, 0.85, 0.4], [1.0, 0.28, 0.42, 0.6]]),
         _part("windshield", "Cockpit Windshield", [0.06, 0.64, 0.34], [1.35, 0.0, 1.55], is_container=True),
         _part("wing_left", "Left Wing", [1.7, 2.3, 0.16], [-0.35, 1.65, 1.05], kind="wing", tip="right", tip_chord_frac=0.4, sweep_frac=0.45, dihedral_frac=0.15),
         _part("wing_right", "Right Wing", [1.7, 2.3, 0.16], [-0.35, -1.65, 1.05], kind="wing", tip="left", tip_chord_frac=0.4, sweep_frac=0.45, dihedral_frac=0.15),
@@ -735,10 +736,11 @@ def generate_parts_spec_with_llm(
         "component its own part. Never design fewer than 5 parts for vehicles, animals, machines or "
         "buildings. Start from simple recognizable proportions.\n"
         "Advanced part kinds: fuselage (tapered body), revolve (smooth body; params: axis 'x'/'y'/'z', "
-        "optional profile [[radius_frac, length_frac], ...]), cone, wing (wings AND tail fins; params: "
-        "orientation 'vertical', tip_chord_frac, sweep_frac, dihedral_frac), wheel, rotor (params: "
-        "blade_count, axis), cylinder (params: axis). Use fuselage/revolve for smooth bodies and wing "
-        "for wings and tail fins." + vocab_block
+        "optional profile [[radius_frac, length_frac], ...]), loft (rounded superellipse body; params: "
+        "axis 'x'/'y'/'z', sections [[t_frac, width_frac, height_frac, corner_frac], ...], segments), "
+        "cone, wing (wings AND tail fins; params: orientation 'vertical', tip_chord_frac, sweep_frac, "
+        "dihedral_frac), wheel, rotor (params: blade_count, axis), cylinder (params: axis). Use "
+        "fuselage/revolve/loft for smooth bodies and wing for wings and tail fins." + vocab_block
     )
     data = None
     parts = None
