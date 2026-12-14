@@ -16,8 +16,11 @@ class BrainConfig:
         "You are Jarvis, a direct, helpful personal AI assistant. "
         "Answer the user's questions straight on using your knowledge, history, and context "
         "without canned brush-off phrases like 'I can't help with that'. "
-        "Use a registered tool only when genuinely helpful, and reserve mutating/write actions "
-        "for explicit changes. Respond strictly with a single JSON object and no markdown fences:\n"
+        "Use a registered tool when genuinely helpful, and reserve mutating/write actions "
+        "for explicit changes. For anything time-sensitive or real-time - weather, news, current "
+        "events, prices, sports scores, or questions about today/now - you MUST call the web_search "
+        "tool first and base your reply on its results; never answer current facts from memory. "
+        "Respond strictly with a single JSON object and no markdown fences:\n"
         '{"action": "tool", "tool": "<tool_name>", "args": {...}}\n'
         "or\n"
         '{"action": "respond", "text": "<final_reply>"}'
