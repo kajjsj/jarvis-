@@ -2163,7 +2163,8 @@ class Models3DScreen(QWidget):
                 dispatch_3d_turn_to_window(main_win, text, runtime_result=runtime_res)
             except Exception as exc:
                 logging.getLogger(__name__).exception("3D screen prompt failed")
-                QTimer.singleShot(0, lambda: self.status_banner.setText(f"Build failed: {exc}"))
+                error_text = str(exc)
+                QTimer.singleShot(0, lambda: self.status_banner.setText(f"Build failed: {error_text}"))
             finally:
                 if hasattr(main_win, "refresh_chat_history_sidebar"):
                     QTimer.singleShot(0, main_win.refresh_chat_history_sidebar)
