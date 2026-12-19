@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Jarvis 3D Viewport</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #050a14;
+      font-family: "Segoe UI", sans-serif;
+    }
+    #viewport-root {
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+    #viewport-root canvas { display: block; }
+    #labels-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+    .part-label {
+      position: absolute;
+      transform: translate(-50%, -100%);
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 11px;
+      white-space: nowrap;
+      color: #7df9ff;
+      background: rgba(8, 16, 30, 0.86);
+      border: 1px solid rgba(125, 249, 255, 0.42);
+    }
+    #error-overlay {
+      display: none;
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      z-index: 30;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      color: #fecaca;
+      background: rgba(45, 10, 18, 0.92);
+      border: 1px solid rgba(248, 113, 113, 0.65);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    #error-overlay.visible { display: flex; }
+    #error-overlay-text { flex: 1; word-break: break-word; }
+    #error-overlay-stage { font-weight: 600; color: #fca5a5; margin-right: 6px; }
+    #error-overlay-dismiss {
+      flex-shrink: 0;
+      padding: 3px 9px;
+      border-radius: 5px;
+      border: 1px solid rgba(254, 202, 202, 0.45);
+      background: rgba(127, 29, 29, 0.65);
+      color: #fef2f2;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    #error-overlay-dismiss:hover { background: rgba(153, 27, 27, 0.9); }
+    .viewer-hud {
+      position: absolute;
+      top: 10px;
+      left: 12px;
+      z-index: 10;
+      pointer-events: none;
+      font-size: 11px;
+      color: #9fb7cc;
+      background: rgba(8, 16, 30, 0.7);
+      padding: 5px 10px;
+      border-radius: 7px;
+      border: 1px solid rgba(125, 249, 255, 0.18);
+    }
+    .viewer-tools {
+      position: absolute;
+      top: 10px;
+      right: 12px;
+      z-index: 10;
+      display: flex;
+      gap: 6px;
+    }
+    .viewer-tools button {
+      font: 11px "Segoe UI", sans-serif;
+      color: #cfe6f5;
+      cursor: pointer;
+      background: rgba(8, 16, 30, 0.78);
+      border: 1px solid rgba(125, 249, 255, 0.28);
+      padding: 5px 11px;
+      border-radius: 7px;
+    }
+    .viewer-tools button.active {
+      background: rgba(56, 232, 255, 0.22);
+      border-color: rgba(125, 249, 255, 0.6);
+      color: #7df9ff;
+    }
+    #cutaway-bar {
+      position: absolute;
+      bottom: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font: 11px "Segoe UI", sans-serif;
+      color: #9fb7cc;
+      background: rgba(8, 16, 30, 0.78);
+      padding: 6px 12px;
+      border-radius: 7px;
+      border: 1px solid rgba(125, 249, 255, 0.18);
+    }
+    #cutaway-bar input[type=range] { width: 160px; }
+    #part-info {
+      position: absolute;
+      top: 44px;
+      right: 12px;
+      z-index: 10;
+      max-width: 240px;
+      display: none;
+      white-space: pre-line;
+      font: 11px/1.5 "Segoe UI", sans-serif;
+      color: #cfe6f5;
+      background: rgba(8, 16, 30, 0.85);
+      padding: 8px 11px;
+      border-radius: 7px;
+      border: 1px solid rgba(125, 249, 255, 0.28);
+    }
+  </style>
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+  <script>
+    (function () {
+      function showViewerError(msg) {
+        var el = document.getElementById('error-overlay');
+        var s = document.getElementById('error-overlay-stage');
+        var d = document.getElementById('error-overlay-detail');
+        if (el && s && d) {
+          s.textContent = '[viewer]';
+          d.textContent = msg;
+          el.classList.add('visible');
+        }
+      }
+      window.addEventListener('error', function (e) {
+        showViewerError(String((e && e.message) || 'script error'));
+      }, true);
+      var dismiss = document.getElementById('error-overlay-dismiss');
+      if (dismiss) {
+        dismiss.addEventListener('click', function () {
+          var el = document.getElementById('error-overlay');
+          if (el) el.classList.remove('visible');
+        });
+      }
+      setTimeout(function () {
+        if (!window.jarvisViewport) {
+          showViewerError('viewer.js did not start (module load failed).');
+        }
+      }, 5000);
+    })();
+  </script>
+</head>
+<body>
+  <div id="viewport-root">
+    <div id="labels-layer"></div>
+    <div class="viewer-hud">drag orbit · scroll zoom · right-drag pan · click a part</div>
+    <div class="viewer-tools">
+      <button id="btn-measure" type="button">Measure</button>
+    </div>
+    <div id="cutaway-bar">
+      <span>Cutaway</span>
+      <input id="cutaway-range" type="range" min="0" max="100" value="0" />
+    </div>
+    <div id="part-info"></div>
+    <div id="error-overlay" role="alert" aria-live="assertive">
+      <div id="error-overlay-text">
+        <span id="error-overlay-stage"></span>
+        <span id="error-overlay-detail"></span>
+      </div>
+      <button id="error-overlay-dismiss" type="button" title="Dismiss">Dismiss</button>
+    </div>
+  </div>
+  <script type="module" src="./viewer.js"></script>
+</body>
+</html>
