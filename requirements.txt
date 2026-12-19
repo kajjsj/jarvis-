@@ -1,0 +1,35 @@
+appopener
+beautifulsoup4
+certifi
+cohere
+discord.py
+ddgs
+edge_tts
+googlesearch-python
+groq
+keyboard
+litellm
+langgraph
+langgraph-checkpoint-sqlite
+mtranslate
+numpy
+Pillow
+pygame-ce
+PyQt5
+PyQtWebEngine
+pyqt5-sip
+python-dotenv
+pywhatkit
+Requests
+rich
+selenium
+sounddevice
+tavily-python
+vosk
+ultralytics
+webdriver-manager
+cadquery>=2.4
+trimesh>=4.0
+playwright>=1.40
+# Level 3 photo-real renderer (optional): install Blender 4.x separately,
+# keep it on PATH, then run: python app.py render --renderer blender
